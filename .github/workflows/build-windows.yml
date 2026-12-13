@@ -28,7 +28,7 @@ jobs:
           key: quickpalette-win-x64-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
 
       - name: Build release binary
-        run: cargo build --release --locked
+        run: cargo build --release
 
       - name: Stage release artifact
         shell: pwsh
