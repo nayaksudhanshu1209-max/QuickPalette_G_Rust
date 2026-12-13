@@ -1,0 +1,57 @@
+name: Build Windows Release
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo dependencies and build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: quickpalette-win-x64-${{ hashFiles('**/Cargo.toml', '**/Cargo.lock') }}
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Stage release artifact
+        shell: pwsh
+        run: |
+          $outDir = "dist"
+          New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+          # Locate the built .exe in target/release (supports quickpalette.exe or QuickPalette.exe)
+          $exe = Get-ChildItem -Path "target\release" -Filter "*.exe" |
+            Where-Object { $_.Name -notlike "*-*" } |
+            Select-Object -First 1
+
+          if (-not $exe) {
+            Write-Error "No release .exe found in target\release"
+            exit 1
+          }
+
+          Copy-Item -Path $exe.FullName -Destination (Join-Path $outDir "QuickPalette.exe") -Force
+
+      - name: Upload QuickPalette.exe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuickPalette-windows-x64
+          path: dist/QuickPalette.exe
+          if-no-files-found: error
+          retention-days: 30
