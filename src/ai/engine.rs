@@ -60,6 +60,7 @@ struct CandidateProfile {
     model_name: String,
     endpoint_url: String,
     api_key_dpapi: String,
+    system_prompt: String,
     max_completion_tokens: Option<u32>,
 }
 
@@ -68,10 +69,11 @@ impl From<&AiModelProfile> for CandidateProfile {
         Self {
             id: p.id.clone(),
             label: p.label.clone(),
-            model_name: p.model_name.clone(),
-            endpoint_url: p.endpoint_url.clone(),
-            api_key_dpapi: p.api_key_dpapi.clone(),
-            max_completion_tokens: p.max_tokens,
+            model_name: p.model_request_name.clone(),
+            endpoint_url: p.server_endpoint.clone(),
+            api_key_dpapi: p.api_key_enc.clone().unwrap_or_default(),
+            system_prompt: p.system_prompt.clone().unwrap_or_default(),
+            max_completion_tokens: None,
         }
     }
 }
@@ -178,8 +180,8 @@ impl AiEngine {
             cancel_flag: Arc::clone(&cancel_flag),
         });
 
-        let system_prompt = cfg.ai.system_prompt.clone();
-        let allow_failover = cfg.ai.auto_failover;
+        let system_prompt = String::new();
+        let allow_failover = cfg.ai.auto_fallback;
         let events = Arc::clone(&self.events);
         let notify_pending = Arc::clone(&self.notify_pending);
         let cooldowns = Arc::clone(&self.cooldowns);
@@ -333,9 +335,14 @@ fn run_streaming_job(
             }
         };
 
+        let eff_sys = if profile.system_prompt.trim().is_empty() {
+            system_prompt.as_str()
+        } else {
+            profile.system_prompt.as_str()
+        };
         let payload = match build_wire_request(
             &profile.model_name,
-            &system_prompt,
+            eff_sys,
             &history,
             true,
             profile.max_completion_tokens,
@@ -492,7 +499,7 @@ fn order_failover_candidates(
     }
 
     for profile in ordered_refs {
-        if profile.endpoint_url.trim().is_empty() || profile.model_name.trim().is_empty() {
+        if profile.server_endpoint.trim().is_empty() || profile.model_request_name.trim().is_empty() {
             continue;
         }
         let in_cooldown = cooldowns.get(&profile.id).is_some_and(|&until| until > now);

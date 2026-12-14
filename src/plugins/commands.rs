@@ -333,10 +333,10 @@ impl CommandsPlugin {
             });
         }
 
-        // 2. User-defined `[[custom_commands]]` from `config.toml`.
-        for (idx, cmd) in ctx.config.custom_commands.iter().enumerate() {
-            let name = cmd.name.trim();
-            let target = cmd.target.trim();
+        // 2. User-defined `[commands]` entries from `config.toml`.
+        for (idx, (raw_name, raw_target)) in ctx.config.commands.iter().enumerate() {
+            let name = raw_name.trim();
+            let target = raw_target.trim();
             if name.is_empty() || target.is_empty() {
                 continue;
             }
@@ -345,31 +345,24 @@ impl CommandsPlugin {
                 continue;
             }
 
-            let kw_refs: Vec<&str> = cmd.keywords.iter().map(String::as_str).collect();
             let score = if query.is_empty() {
                 if !allow_empty {
                     continue;
                 }
                 280 + ctx.config.frecency_boost(&id, "")
             } else {
-                let s = match_with_synonyms(query, name, target, &kw_refs);
+                let s = match_with_synonyms(query, name, target, &[]);
                 if s <= 0 {
                     continue;
                 }
                 s
             };
 
-            let args_opt = (!cmd.args.trim().is_empty()).then(|| cmd.args.clone());
-            let subtitle = match &args_opt {
-                Some(a) => format!("{target} {a}"),
-                None => target.to_string(),
-            };
-
             out.push(SearchResult {
                 id,
                 title: name.to_string(),
-                subtitle,
-                badge: if cmd.run_as_admin { "Admin Cmd" } else { "Custom" }.to_string(),
+                subtitle: target.to_string(),
+                badge: "Custom".to_string(),
                 category: "Commands".to_string(),
                 bucket: SearchBucket::Commands,
                 kind: ResultKind::CustomCommand,
@@ -379,9 +372,9 @@ impl CommandsPlugin {
                 ghost_completion: None,
                 action: ResultAction::ShellOpen {
                     target: target.to_string(),
-                    args: args_opt,
+                    args: None,
                     work_dir: None,
-                    run_as_admin: cmd.run_as_admin,
+                    run_as_admin: false,
                 },
             });
         }

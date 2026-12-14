@@ -6,7 +6,7 @@ use std::thread;
 use std::time::Duration;
 
 use image::{ImageFormat, RgbaImage};
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     BI_BITFIELDS, BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, GetDIBits, GetObjectW, HBITMAP,
@@ -16,7 +16,7 @@ use windows::Win32::System::DataExchange::{
     IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
-    GMEM_MOVEABLE, GlobalAlloc, GlobalFree, GlobalLock, GlobalSize, GlobalUnlock,
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
 use windows::Win32::System::Ole::{CF_BITMAP, CF_DIB, CF_DIBV5, CF_UNICODETEXT};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -202,6 +202,15 @@ pub fn clear_clipboard() -> Result<(), String> {
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))
 }
 
+/// Writes `text` to the clipboard, restores focus to `target_hwnd`, and sends `Ctrl+V`.
+pub fn paste_text_no_focus(target_hwnd: HWND, text: &str) -> Result<(), String> {
+    write_clipboard_text(text)?;
+    crate::win_utils::restore_foreground_window(target_hwnd);
+    thread::sleep(Duration::from_millis(35));
+    send_ctrl_v_paste();
+    Ok(())
+}
+
 /// Synthesizes a clean `Ctrl+V` keystroke into the currently focused background window.
 pub fn send_ctrl_v_paste() {
     let mut inputs: Vec<INPUT> = Vec::with_capacity(8);
@@ -319,7 +328,7 @@ fn decode_dib_to_rgba(dib: &[u8]) -> Option<RgbaImage> {
     }
 
     // For BI_RGB/BI_BITFIELDS 24-bit and 32-bit DIBs, decode directly so alpha is preserved.
-    let extra_masks = if hdr_size == 40 && compression == BI_BITFIELDS {
+    let extra_masks = if hdr_size == 40 && compression == BI_BITFIELDS.0 {
         12usize
     } else {
         0usize
@@ -332,7 +341,7 @@ fn decode_dib_to_rgba(dib: &[u8]) -> Option<RgbaImage> {
     let pixel_offset = hdr_size.checked_add(extra_masks)?.checked_add(palette_bytes)?;
 
     if (bit_count == 32 || bit_count == 24)
-        && (compression == BI_RGB.0 || compression == BI_BITFIELDS)
+        && (compression == BI_RGB.0 || compression == BI_BITFIELDS.0)
         && pixel_offset < dib.len()
     {
         let bpp = (bit_count / 8) as usize;

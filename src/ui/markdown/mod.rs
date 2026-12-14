@@ -5,11 +5,20 @@ pub mod renderer;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT,
-    ID2D1DCRenderTarget, ID2D1SolidColorBrush,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
+    D2D1_ROUNDED_RECT, ID2D1DCRenderTarget, ID2D1SolidColorBrush,
 };
+
+macro_rules! d2d_pt {
+    ($x:expr,$y:expr) => {{
+        let mut p = D2D1_ELLIPSE::default().point;
+        p.X = \$x;
+        p.Y = \$y;
+        p
+    }};
+}
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_METRICS,
@@ -676,7 +685,7 @@ impl AiChatView {
             let _ = unsafe { layout.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) };
         }
         unsafe {
-            rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+            rt.DrawTextLayout(d2d_pt!(x, y), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
         }
     }
 }

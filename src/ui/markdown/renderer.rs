@@ -1,7 +1,17 @@
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget, ID2D1SolidColorBrush,
+    D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE, D2D1_ROUNDED_RECT, ID2D1DCRenderTarget,
+    ID2D1SolidColorBrush,
 };
+
+macro_rules! d2d_pt {
+    ($x:expr, $y:expr) => {{
+        let mut p = D2D1_ELLIPSE::default().point;
+        p.X = $x;
+        p.Y = $y;
+        p
+    }};
+}
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_BOLD, DWRITE_FONT_WEIGHT_NORMAL, DWRITE_FONT_WEIGHT_SEMI_BOLD,
@@ -316,7 +326,7 @@ impl MarkdownRenderer {
                             rt.DrawRoundedRectangle(&rr, &brushes.code_border, 1.0, None);
                             if let Some(ref l) = layout {
                                 rt.DrawTextLayout(
-                                    D2D_POINT_2F { x: x + 12.0, y: *y + 7.0 },
+                                    d2d_pt!(x + 12.0, *y + 7.0),
                                     l,
                                     &brushes.math_fg,
                                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -377,7 +387,7 @@ impl MarkdownRenderer {
                         {
                             unsafe {
                                 rt.DrawTextLayout(
-                                    D2D_POINT_2F { x: item_x + 2.0, y: *y },
+                                    d2d_pt!(item_x + 2.0, *y),
                                     &ml,
                                     &brushes.accent,
                                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -403,8 +413,8 @@ impl MarkdownRenderer {
                         let mid_y = *y + 4.5;
                         unsafe {
                             rt.DrawLine(
-                                D2D_POINT_2F { x, y: mid_y },
-                                D2D_POINT_2F { x: x + width, y: mid_y },
+                                d2d_pt!(x, mid_y),
+                                d2d_pt!(x + width, mid_y),
                                 &brushes.hr_color,
                                 1.0,
                                 None,
@@ -444,8 +454,8 @@ impl MarkdownRenderer {
             rt.FillRoundedRectangle(&card, &brushes.code_bg);
             rt.FillRectangle(&hdr, &brushes.code_header_bg);
             rt.DrawLine(
-                D2D_POINT_2F { x, y: y + CODE_HEADER_H },
-                D2D_POINT_2F { x: x + width, y: y + CODE_HEADER_H },
+                d2d_pt!(x, y + CODE_HEADER_H),
+                d2d_pt!(x + width, y + CODE_HEADER_H),
                 &brushes.code_border,
                 1.0,
                 None,
@@ -458,7 +468,7 @@ impl MarkdownRenderer {
         if let Some(ll) = self.build_plain_layout(lang_label, &self.fmt_mono_small, width * 0.5) {
             unsafe {
                 rt.DrawTextLayout(
-                    D2D_POINT_2F { x: x + CODE_PAD_X, y: y + 6.0 },
+                    d2d_pt!(x + CODE_PAD_X, y + 6.0),
                     &ll,
                     &brushes.muted,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -494,7 +504,7 @@ impl MarkdownRenderer {
             let _ = unsafe { bl.SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER) };
             unsafe {
                 rt.DrawTextLayout(
-                    D2D_POINT_2F { x: btn_rect.x, y: btn_rect.y + 2.0 },
+                    d2d_pt!(btn_rect.x, btn_rect.y + 2.0),
                     &bl,
                     if is_copied || is_hovered { &brushes.accent } else { &brushes.text },
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -511,10 +521,7 @@ impl MarkdownRenderer {
         if let Some(cl) = code_layout {
             unsafe {
                 rt.DrawTextLayout(
-                    D2D_POINT_2F {
-                        x: x + CODE_PAD_X,
-                        y: y + CODE_HEADER_H + CODE_PAD_Y,
-                    },
+                    d2d_pt!(x + CODE_PAD_X, y + CODE_HEADER_H + CODE_PAD_Y),
                     cl,
                     &brushes.code_text,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -576,8 +583,8 @@ impl MarkdownRenderer {
                 }
                 unsafe {
                     rt.DrawLine(
-                        D2D_POINT_2F { x, y: cur_y },
-                        D2D_POINT_2F { x: x + width, y: cur_y },
+                        d2d_pt!(x, cur_y),
+                        d2d_pt!(x + width, cur_y),
                         &brushes.table_border,
                         1.0,
                         None,
@@ -600,8 +607,8 @@ impl MarkdownRenderer {
                 let lx = x + (c as f32) * col_w;
                 unsafe {
                     rt.DrawLine(
-                        D2D_POINT_2F { x: lx, y },
-                        D2D_POINT_2F { x: lx, y: y + total_h },
+                        d2d_pt!(lx, y),
+                        d2d_pt!(lx, y + total_h),
                         &brushes.table_border,
                         1.0,
                         None,
@@ -636,7 +643,7 @@ impl MarkdownRenderer {
         let _ = unsafe { layout.SetTextAlignment(d_align) };
         unsafe {
             rt.DrawTextLayout(
-                D2D_POINT_2F { x, y },
+                d2d_pt!(x, y),
                 &layout,
                 &brushes.text,
                 D2D1_DRAW_TEXT_OPTIONS_NONE,
@@ -675,7 +682,7 @@ impl MarkdownRenderer {
         if visible {
             unsafe {
                 rt.DrawTextLayout(
-                    D2D_POINT_2F { x, y },
+                    d2d_pt!(x, y),
                     &layout,
                     &brushes.text,
                     D2D1_DRAW_TEXT_OPTIONS_NONE,

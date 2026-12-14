@@ -1,4 +1,3 @@
-use std::ffi::c_void;
 use std::mem::size_of;
 use std::thread;
 use std::time::Duration;
@@ -116,16 +115,16 @@ pub fn execute_system_action(action: SystemQuickAction) -> Result<ExecOutcome, S
         }
         SystemQuickAction::SleepPc => {
             enable_shutdown_privilege()?;
-            let ok = unsafe { SetSuspendState(false, false, false) };
-            if !ok {
+            let ok = unsafe { SetSuspendState(0, 0, 0) };
+            if ok == 0 {
                 return Err("SetSuspendState(Sleep) failed".to_string());
             }
             Ok(ExecOutcome::HideAndReset)
         }
         SystemQuickAction::HibernatePc => {
             enable_shutdown_privilege()?;
-            let ok = unsafe { SetSuspendState(true, false, false) };
-            if !ok {
+            let ok = unsafe { SetSuspendState(1, 0, 0) };
+            if ok == 0 {
                 return Err("SetSuspendState(Hibernate) failed".to_string());
             }
             Ok(ExecOutcome::HideAndReset)

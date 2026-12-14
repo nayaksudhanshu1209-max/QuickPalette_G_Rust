@@ -1,4 +1,4 @@
-use windows::Win32::Graphics::Direct2D::Common::{D2D_POINT_2F, D2D_RECT_F, D2D1_COLOR_F};
+use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_ROUNDED_RECT, ID2D1DCRenderTarget, ID2D1Factory, ID2D1SolidColorBrush,
@@ -10,7 +10,7 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 use windows::core::{PCWSTR, w};
 
-use crate::config::{ListMode, Rgba, SearchBucket};
+use crate::config::{ListMode, Rgba, SearchBucket, THEME_PRESETS};
 use crate::icons::IconEngine;
 use crate::icons::auto_cache::SobelPreset;
 use crate::icons::vectors::draw_generic_icon;
@@ -21,6 +21,15 @@ use crate::win_utils::to_wide_null;
 use super::state::{
     PROVIDER_PRESETS, SettingsState, SettingsTab, SettingsTextField, TestConnStatus,
 };
+
+macro_rules! d2d_pt {
+    ($x:expr, $y:expr) => {{
+        let mut p = D2D1_ELLIPSE::default().point;
+        p.X = $x;
+        p.Y = $y;
+        p
+    }};
+}
 
 pub const SIDEBAR_W: f32 = 188.0;
 pub const FOOTER_H: f32 = 52.0;
@@ -87,7 +96,7 @@ pub enum SettingsHit {
     SaveBangForm,
     DeleteBang(usize),
     SaveCommandForm,
-    DeleteCommand(usize),
+    DeleteCommand(String),
     SelectSobelPreset(SobelPreset),
     ImportAppIcon(String),
     ResetAppIcon(String),
@@ -160,8 +169,8 @@ impl SettingsRenderer {
                 &b.sidebar_bg,
             );
             rt.DrawLine(
-                D2D_POINT_2F { x: SIDEBAR_W, y: 0.0 },
-                D2D_POINT_2F { x: SIDEBAR_W, y: height - FOOTER_H },
+                d2d_pt!(SIDEBAR_W, 0.0),
+                d2d_pt!(SIDEBAR_W, height - FOOTER_H),
                 &b.border,
                 1.0,
                 None,
@@ -268,7 +277,7 @@ impl SettingsRenderer {
     ) {
         self.draw_toggle_row(
             rt, x, y, w, "Launch QuickPalette at Windows startup",
-            state.draft.start_with_windows, SettingsHit::ToggleStartWithWindows, b, hits,
+            state.draft.run_at_startup, SettingsHit::ToggleStartWithWindows, b, hits,
         );
         self.draw_toggle_row(
             rt, x, y, w, "Categorized root results (off = flat score list)",
@@ -342,7 +351,12 @@ impl SettingsRenderer {
             hits.push(HitEntry { rect: handle_r, hit: SettingsHit::DragBucketHandle(idx) });
 
             let cap = state.draft.suggestion_limits.cap_for(bucket);
-            let label = format!("{}. {}  ({})", idx + 1, bucket.label(), if cap == 0 { "Disabled".into() } else { format!("cap {cap}") });
+            let label = format!(
+                "{}. {}  ({})",
+                idx + 1,
+                bucket.display_name(),
+                if cap == 0 { "Disabled".into() } else { format!("cap {cap}") }
+            );
             self.draw_text(rt, &label, &self.fmt_body, x + 38.0, *y + 9.0, w - 160.0, &b.text, false);
 
             self.draw_inline_stepper(
@@ -387,22 +401,21 @@ impl SettingsRenderer {
         self.draw_text(rt, "Theme Preset", &self.fmt_section, x, *y, w, &b.muted, false);
         *y += 24.0;
 
-        let themes = ["obsidian", "nord", "tokyo_night", "catppuccin", "paper_light"];
         let mut px = x;
-        for name in themes {
-            let active = state.draft.theme.eq_ignore_ascii_case(name);
-            let btn = RectF { x: px, y: *y, w: 102.0, h: 30.0 };
-            self.draw_button(rt, btn, name, active, false, b);
-            hits.push(HitEntry { rect: btn, hit: SettingsHit::SelectTheme(name.to_string()) });
-            px += 108.0;
-            if px + 102.0 > x + w {
+        for preset in THEME_PRESETS {
+            let active = state.draft.theme_preset.eq_ignore_ascii_case(preset.id);
+            let btn = RectF { x: px, y: *y, w: 122.0, h: 30.0 };
+            self.draw_button(rt, btn, preset.name, active, false, b);
+            hits.push(HitEntry { rect: btn, hit: SettingsHit::SelectTheme(preset.id.to_string()) });
+            px += 128.0;
+            if px + 122.0 > x + w {
                 px = x;
                 *y += 36.0;
             }
         }
         *y += 44.0;
 
-        let pct = (state.draft.opacity * 100.0).round() as i32;
+        let pct = ((f32::from(state.draft.opacity) / 255.0) * 100.0).round() as i32;
         self.draw_stepper_row(
             rt, x, y, w, "Window Opacity (%)",
             &format!("{pct}%"),
@@ -424,7 +437,7 @@ impl SettingsRenderer {
     ) {
         self.draw_toggle_row(
             rt, x, y, w, "Automatic cross-provider failover on rate-limit/errors",
-            state.draft.ai.auto_failover, SettingsHit::ToggleAutoFailover, b, hits,
+            state.draft.ai.auto_fallback, SettingsHit::ToggleAutoFailover, b, hits,
         );
 
         self.draw_text(rt, "Configured BYOM Profiles", &self.fmt_section, x, *y, w, &b.muted, false);
@@ -438,14 +451,14 @@ impl SettingsRenderer {
                 rt.FillRoundedRectangle(&card, &b.surface);
                 rt.DrawRoundedRectangle(&card, if active { &b.accent } else { &b.border }, 1.0, None);
             }
-            let title = format!("{}  ({})", profile.label, profile.model_name);
+            let title = format!("{}  ({})", profile.label, profile.model_request_name);
             self.draw_text(rt, &title, &self.fmt_body, x + 10.0, *y + 8.0, w - 250.0, &b.text, false);
 
             let sub = match state.test_statuses.get(&profile.id) {
                 Some(TestConnStatus::Running) => "Testing connection…".to_string(),
                 Some(TestConnStatus::Success { detail }) => format!("✓ {detail}"),
                 Some(TestConnStatus::Failed { detail }) => format!("✗ {detail}"),
-                None => profile.endpoint_url.clone(),
+                None => profile.server_endpoint.clone(),
             };
             self.draw_text(rt, &sub, &self.fmt_small, x + 10.0, *y + 30.0, w - 250.0, &b.muted, false);
 
@@ -494,7 +507,7 @@ impl SettingsRenderer {
             "API Key (encrypted via Windows DPAPI)"
         };
         self.draw_input(rt, RectF { x, y: *y, w: w - 120.0, h: 30.0 }, SettingsTextField::ModelApiKey, key_ph, true, state, b, caret, hits);
-        self.draw_input(rt, RectF { x: x + w - 110.0, y: *y, w: 110.0, h: 30.0 }, SettingsTextField::ModelMaxTokens, "Max tokens", false, state, b, caret, hits);
+        self.draw_input(rt, RectF { x: x + w - 110.0, y: *y, w: 110.0, h: 30.0 }, SettingsTextField::ModelMaxTokens, "Context size", false, state, b, caret, hits);
         *y += 38.0;
 
         let save_r = RectF { x, y: *y, w: 112.0, h: 28.0 };
@@ -552,14 +565,14 @@ impl SettingsRenderer {
         hits.push(HitEntry { rect: add_c, hit: SettingsHit::SaveCommandForm });
         *y += 34.0;
 
-        for (i, cmd) in state.draft.custom_commands.iter().enumerate() {
+        for (name, target) in &state.draft.commands {
             let row = rr(x, *y, w, 28.0, 5.0);
             unsafe { rt.FillRoundedRectangle(&row, &b.surface) };
-            let txt = format!("{}  —  {}", cmd.name, cmd.target);
+            let txt = format!("{name}  —  {target}");
             self.draw_text(rt, &txt, &self.fmt_small, x + 8.0, *y + 6.0, w - 66.0, &b.text, false);
             let del = RectF { x: x + w - 52.0, y: *y + 3.0, w: 46.0, h: 22.0 };
             self.draw_button(rt, del, "Del", false, true, b);
-            hits.push(HitEntry { rect: del, hit: SettingsHit::DeleteCommand(i) });
+            hits.push(HitEntry { rect: del, hit: SettingsHit::DeleteCommand(name.clone()) });
             *y += 32.0;
         }
     }
@@ -651,11 +664,11 @@ impl SettingsRenderer {
         self.draw_text(rt, "Hidden Items (click Restore to unhide)", &self.fmt_section, x, *y, w, &b.muted, false);
         *y += 22.0;
 
-        if state.draft.hidden_items.is_empty() {
+        if state.draft.hidden_ids.is_empty() {
             self.draw_text(rt, "No hidden items.", &self.fmt_small, x, *y, w, &b.muted, false);
             *y += 24.0;
         } else {
-            for id in &state.draft.hidden_items {
+            for id in &state.draft.hidden_ids {
                 let row = rr(x, *y, w, 28.0, 5.0);
                 unsafe { rt.FillRoundedRectangle(&row, &b.surface) };
                 self.draw_text(rt, id, &self.fmt_small, x + 8.0, *y + 6.0, w - 84.0, &b.text, false);
@@ -679,7 +692,7 @@ impl SettingsRenderer {
         let fy = height - FOOTER_H;
         unsafe {
             rt.FillRectangle(&D2D_RECT_F { left: 0.0, top: fy, right: width, bottom: height }, &b.sidebar_bg);
-            rt.DrawLine(D2D_POINT_2F { x: 0.0, y: fy }, D2D_POINT_2F { x: width, y: fy }, &b.border, 1.0, None);
+            rt.DrawLine(d2d_pt!(0.0, fy), d2d_pt!(width, fy), &b.border, 1.0, None);
         }
         if let Some((msg, is_err)) = &state.toast {
             self.draw_text(
@@ -723,7 +736,7 @@ impl SettingsRenderer {
         let track = rr(sw.x, sw.y, sw.w, sw.h, 10.0);
         unsafe { rt.FillRoundedRectangle(&track, if checked { &b.accent } else { &b.border }) };
         let knob = D2D1_ELLIPSE {
-            point: D2D_POINT_2F { x: if checked { sw.x + 26.0 } else { sw.x + 10.0 }, y: sw.y + 10.0 },
+            point: d2d_pt!(if checked { sw.x + 26.0 } else { sw.x + 10.0 }, sw.y + 10.0),
             radiusX: 7.0,
             radiusY: 7.0,
         };
@@ -861,7 +874,7 @@ impl SettingsRenderer {
                 DWRITE_TEXT_ALIGNMENT_LEADING
             })
         };
-        unsafe { rt.DrawTextLayout(D2D_POINT_2F { x, y }, &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
+        unsafe { rt.DrawTextLayout(d2d_pt!(x, y), &layout, brush, D2D1_DRAW_TEXT_OPTIONS_NONE) };
     }
 }
 

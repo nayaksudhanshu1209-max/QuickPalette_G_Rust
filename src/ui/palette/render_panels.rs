@@ -1,5 +1,4 @@
-use windows::Win32::Graphics::Direct2D::Common::D2D_POINT_2F;
-use windows::Win32::Graphics::Direct2D::D2D1_DRAW_TEXT_OPTIONS_CLIP;
+use windows::Win32::Graphics::Direct2D::{D2D1_DRAW_TEXT_OPTIONS_CLIP, D2D1_ELLIPSE};
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_HIT_TEST_METRICS, DWRITE_TEXT_RANGE, IDWriteTextLayout,
 };
@@ -61,9 +60,12 @@ impl PaletteRenderer {
         let focus_space = self.style_ghost_and_focus_char(&layout, cfg, theme, f.input, tr);
 
         if let Some(txt) = self.brush(theme.text_primary) {
+            let mut origin = D2D1_ELLIPSE::default().point;
+            origin.X = tr.x;
+            origin.Y = tr.y;
             unsafe {
                 self.rt.DrawTextLayout(
-                    D2D_POINT_2F { x: tr.x, y: tr.y },
+                    origin,
                     &layout,
                     &txt,
                     D2D1_DRAW_TEXT_OPTIONS_CLIP,

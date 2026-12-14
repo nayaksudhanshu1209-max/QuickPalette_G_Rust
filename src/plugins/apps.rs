@@ -6,9 +6,8 @@ use std::thread;
 use std::time::Duration;
 
 use parking_lot::RwLock;
-use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, PROPERTYKEY, WPARAM};
 use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::PropertiesSystem::PROPERTYKEY;
 use windows::Win32::UI::Shell::{
     BHID_EnumItems, FOLDERID_AppsFolder, IEnumShellItems, IShellItem, IShellItem2, KF_FLAG_DEFAULT,
     SHGetKnownFolderItem, SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_FILESYSPATH, SIGDN_NORMALDISPLAY,
@@ -36,7 +35,7 @@ const PKEY_APPUSERMODEL_ID: PROPERTYKEY = PROPERTYKEY {
 
 /// `System.Link.TargetParsingPath` (`{B9B4B3FC-2B51-4A42-B5D8-324146AFCF25}`, pid 2).
 const PKEY_LINK_TARGET_PATH: PROPERTYKEY = PROPERTYKEY {
-    fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8-324146AFCF25),
+    fmtid: GUID::from_u128(0xB9B4B3FC_2B51_4A42_B5D8_324146AFCF25),
     pid: 2,
 };
 
@@ -303,7 +302,7 @@ impl Drop for CoTaskWideGuard {
 /// Enumerates all Win32 and UWP apps registered under `FOLDERID_AppsFolder`.
 fn enumerate_apps_folder(shutdown: &AtomicBool) -> Vec<IndexedApp> {
     let Ok(folder) =
-        (unsafe { SHGetKnownFolderItem(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) })
+        (unsafe { SHGetKnownFolderItem::<IShellItem>(&FOLDERID_AppsFolder, KF_FLAG_DEFAULT, None) })
     else {
         return Vec::new();
     };

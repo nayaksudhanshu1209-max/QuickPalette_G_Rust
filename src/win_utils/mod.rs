@@ -321,7 +321,7 @@ pub fn shell_recycle_path(hwnd: Option<HWND>, path: &Path) -> Result<(), String>
         hwnd: hwnd.unwrap_or_default(),
         wFunc: FO_DELETE,
         pFrom: PCWSTR(from_w.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16,
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
         ..Default::default()
     };
     let code = unsafe { SHFileOperationW(&mut op) };

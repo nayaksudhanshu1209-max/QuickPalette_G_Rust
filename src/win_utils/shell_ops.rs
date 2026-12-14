@@ -5,17 +5,18 @@ use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, CoTaskMemFree, IDataObject,
 };
-use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_LINK};
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK};
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationValuePattern, UIA_DocumentControlTypeId,
     UIA_EditControlTypeId, UIA_TextEditPatternId, UIA_ValuePatternId,
 };
 use windows::Win32::UI::Shell::Common::{COMDLG_FILTERSPEC, ITEMIDLIST};
 use windows::Win32::UI::Shell::{
-    CMF_EXPLORE, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMIC_MASK_UNICODE, CMINVOKECOMMANDINFO,
+    CMF_EXPLORE, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFO,
     CMINVOKECOMMANDINFOEX, FOS_ALLOWMULTISELECT, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
     FOS_PATHMUSTEXIST, FOS_PICKFOLDERS, FileOpenDialog, IContextMenu, IFileOpenDialog,
-    IShellFolder, SHBindToParent, SHDoDragDrop, SHParseDisplayName, SIGDN_FILESYSPATH,
+    IShellFolder, SEE_MASK_UNICODE, SHBindToParent, SHDoDragDrop, SHParseDisplayName,
+    SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, GUI_CARETBLINKING, GUITHREADINFO, GetGUIThreadInfo,
@@ -133,7 +134,7 @@ pub fn show_shell_context_menu(
     let offset = (cmd_id - CMD_FIRST) as usize;
     let info = CMINVOKECOMMANDINFOEX {
         cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
-        fMask: CMIC_MASK_UNICODE | CMIC_MASK_PTINVOKE,
+        fMask: SEE_MASK_UNICODE | CMIC_MASK_PTINVOKE,
         hwnd: owner_hwnd,
         lpVerb: PCSTR(offset as *const u8),
         lpVerbW: PCWSTR(offset as *const u16),
@@ -157,11 +158,11 @@ pub fn start_ole_drag(owner_hwnd: Option<HWND>, parsing_name: &str) -> Result<()
     let data_obj: IDataObject = unsafe { parent.GetUIObjectOf(hwnd, &[child_pidl], None) }
         .map_err(|e| format!("GetUIObjectOf(IDataObject) failed for {parsing_name}: {e}"))?;
 
-    let allowed = DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0;
-    let mut performed = 0u32;
+    let allowed = DROPEFFECT(DROPEFFECT_COPY.0 | DROPEFFECT_LINK.0);
     // SAFETY: Passing `None` for `IDropSource` lets Shell provide the default drag source
     // and translucent Explorer drag thumbnail while running the modal OLE drag loop.
-    unsafe { SHDoDragDrop(owner_hwnd, &data_obj, None, allowed, &mut performed) }
+    unsafe { SHDoDragDrop(owner_hwnd, &data_obj, None, allowed) }
+        .map(|_| ())
         .map_err(|e| format!("SHDoDragDrop failed: {e}"))
 }
 

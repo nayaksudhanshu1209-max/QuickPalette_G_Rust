@@ -151,10 +151,13 @@ impl ModelDraftForm {
         self.zeroize_key();
         self.editing_id = Some(p.id.clone());
         self.label = p.label.clone();
-        self.model_name = p.model_name.clone();
-        self.endpoint_url = p.endpoint_url.clone();
-        self.max_tokens_text = p.max_tokens.map(|n| n.to_string()).unwrap_or_default();
-        self.has_existing_key = !p.api_key_dpapi.trim().is_empty();
+        self.model_name = p.model_request_name.clone();
+        self.endpoint_url = p.server_endpoint.clone();
+        self.max_tokens_text = p.context_size.to_string();
+        self.has_existing_key = p
+            .api_key_enc
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty());
     }
 
     pub fn apply_preset(&mut self, preset: &ProviderPreset) {
@@ -196,7 +199,7 @@ impl BangDraftForm {
     }
 }
 
-/// Add/Edit form buffer for custom shell commands (`[[custom_commands]]`).
+/// Add/Edit form buffer for custom shell commands (`[commands]`).
 #[derive(Debug, Clone, Default)]
 pub struct CommandDraftForm {
     pub editing_index: Option<usize>,
@@ -266,6 +269,7 @@ pub struct SettingsState {
     pub focused_field: Option<SettingsTextField>,
     pub caret_char_idx: usize,
     pub folder_input: String,
+    pub ai_system_prompt: String,
     pub hotkey_capture: HotkeyCaptureState,
     pub bucket_drag: BucketDragState,
     pub model_form: ModelDraftForm,
@@ -287,6 +291,10 @@ impl SettingsState {
             focused_field: None,
             caret_char_idx: 0,
             folder_input: String::new(),
+            ai_system_prompt: current_cfg
+                .active_ai_model()
+                .and_then(|m| m.system_prompt.clone())
+                .unwrap_or_default(),
             hotkey_capture: HotkeyCaptureState::default(),
             bucket_drag: BucketDragState::default(),
             model_form: ModelDraftForm::default(),
@@ -326,7 +334,7 @@ impl SettingsState {
     pub fn field_text(&self, field: SettingsTextField) -> &str {
         match field {
             SettingsTextField::FolderInput => &self.folder_input,
-            SettingsTextField::AiSystemPrompt => &self.draft.ai.system_prompt,
+            SettingsTextField::AiSystemPrompt => &self.ai_system_prompt,
             SettingsTextField::ModelLabel => &self.model_form.label,
             SettingsTextField::ModelName => &self.model_form.model_name,
             SettingsTextField::ModelEndpoint => &self.model_form.endpoint_url,
@@ -347,7 +355,7 @@ impl SettingsState {
     fn field_text_mut(&mut self, field: SettingsTextField) -> &mut String {
         match field {
             SettingsTextField::FolderInput => &mut self.folder_input,
-            SettingsTextField::AiSystemPrompt => &mut self.draft.ai.system_prompt,
+            SettingsTextField::AiSystemPrompt => &mut self.ai_system_prompt,
             SettingsTextField::ModelLabel => &mut self.model_form.label,
             SettingsTextField::ModelName => &mut self.model_form.model_name,
             SettingsTextField::ModelEndpoint => &mut self.model_form.endpoint_url,
@@ -441,20 +449,15 @@ impl SettingsState {
             return;
         };
         let max_len = self.field_text(field).chars().count();
-        self.caret_char_idx = (self.caret_char_idx as isize + delta).clamp(0, max_len as isize) as usize;
+        self.caret_char_idx =
+            (self.caret_char_idx as isize + delta).clamp(0, max_len as isize) as usize;
     }
 
-    /// Adjusts a root suggestion bucket cap (`0..=15`; `0` disables that bucket in root search).
+    /// Adjusts a root suggestion bucket cap (`0..=10`; `0` disables that bucket in root search).
     pub fn adjust_bucket_cap(&mut self, bucket: SearchBucket, delta: i32) {
-        let cur = i32::from(self.draft.suggestion_limits.cap_for(bucket));
-        let next = (cur + delta).clamp(0, 15) as u8;
-        match bucket {
-            SearchBucket::Apps => self.draft.suggestion_limits.limit_apps = next,
-            SearchBucket::Files => self.draft.suggestion_limits.limit_files = next,
-            SearchBucket::Settings => self.draft.suggestion_limits.limit_settings = next,
-            SearchBucket::Commands => self.draft.suggestion_limits.limit_commands = next,
-            SearchBucket::Other => self.draft.suggestion_limits.limit_other = next,
-        }
+        let cur = self.draft.suggestion_limits.cap_for(bucket) as i32;
+        let next = (cur + delta).clamp(0, 10) as u32;
+        self.draft.suggestion_limits.set_cap(bucket, next);
         self.dirty = true;
     }
 
@@ -509,30 +512,28 @@ impl SettingsState {
         }
         parse_and_validate_endpoint(&endpoint_url)?;
 
-        let max_tokens = if self.model_form.max_tokens_text.trim().is_empty() {
-            None
+        let context_size = if self.model_form.max_tokens_text.trim().is_empty() {
+            100_000
         } else {
-            let parsed = self
-                .model_form
+            self.model_form
                 .max_tokens_text
                 .trim()
                 .parse::<u32>()
-                .map_err(|_| "Max tokens must be a positive integer".to_string())?;
-            Some(parsed.clamp(64, 131_072))
+                .map_err(|_| "Context size must be a positive integer".to_string())?
+                .clamp(1_024, 2_000_000)
         };
 
-        let existing_dpapi = self
+        let existing_enc = self
             .model_form
             .editing_id
             .as_deref()
             .and_then(|id| self.draft.ai_models.iter().find(|m| m.id == id))
-            .map(|m| m.api_key_dpapi.clone())
-            .unwrap_or_default();
+            .and_then(|m| m.api_key_enc.clone());
 
-        let api_key_dpapi = if !self.model_form.raw_api_key.trim().is_empty() {
-            dpapi_encrypt(self.model_form.raw_api_key.trim())?
+        let api_key_enc = if !self.model_form.raw_api_key.trim().is_empty() {
+            Some(dpapi_encrypt(self.model_form.raw_api_key.trim())?)
         } else {
-            existing_dpapi
+            existing_enc
         };
 
         let id = self
@@ -544,10 +545,14 @@ impl SettingsState {
         let profile = AiModelProfile {
             id: id.clone(),
             label,
-            model_name,
-            endpoint_url,
-            api_key_dpapi,
-            max_tokens,
+            model_request_name: model_name,
+            server_endpoint: endpoint_url,
+            context_size,
+            api_key_enc,
+            supports_vision: true,
+            reasoning_effort: None,
+            system_prompt: (!self.ai_system_prompt.trim().is_empty())
+                .then(|| self.ai_system_prompt.clone()),
         };
 
         if let Some(slot) = self.draft.ai_models.iter_mut().find(|m| m.id == id) {
@@ -587,7 +592,12 @@ impl SettingsState {
 
     /// Commits `bang_form` into `draft.bangs` after validating trigger & URL template.
     pub fn commit_bang_form(&mut self) -> Result<(), String> {
-        let trigger = self.bang_form.trigger.trim().trim_start_matches('!').to_ascii_lowercase();
+        let trigger = self
+            .bang_form
+            .trigger
+            .trim()
+            .trim_start_matches('!')
+            .to_ascii_lowercase();
         let name = self.bang_form.name.trim().to_string();
         let url_template = self.bang_form.url_template.trim().to_string();
         let homepage = self.bang_form.homepage.trim().to_string();
@@ -598,7 +608,11 @@ impl SettingsState {
             return Err("Name and URL template are required".to_string());
         }
         let home = if homepage.is_empty() {
-            url_template.split('?').next().unwrap_or(&url_template).to_string()
+            url_template
+                .split('?')
+                .next()
+                .unwrap_or(&url_template)
+                .to_string()
         } else {
             homepage
         };
@@ -619,50 +633,36 @@ impl SettingsState {
         }
     }
 
-    /// Commits `cmd_form` into `draft.custom_commands`.
+    /// Commits `cmd_form` into `draft.commands`.
     pub fn commit_command_form(&mut self) -> Result<(), String> {
         let name = self.cmd_form.name.trim().to_string();
         let target = self.cmd_form.target.trim().to_string();
         if name.is_empty() || target.is_empty() {
             return Err("Command name and target executable/URI are required".to_string());
         }
-        let keywords: Vec<String> = self
-            .cmd_form
-            .keywords
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
-        let entry = crate::config::CustomCommandEntry {
-            name,
-            target,
-            args: self.cmd_form.args.trim().to_string(),
-            keywords,
-            run_as_admin: self.cmd_form.run_as_admin,
+        let full_target = if self.cmd_form.args.trim().is_empty() {
+            target
+        } else {
+            format!("{target} {}", self.cmd_form.args.trim())
         };
-        match self.cmd_form.editing_index {
-            Some(idx) if idx < self.draft.custom_commands.len() => {
-                self.draft.custom_commands[idx] = entry;
-            }
-            _ => self.draft.custom_commands.push(entry),
-        }
+        self.draft.commands.insert(name, full_target);
         self.cmd_form.clear();
         self.dirty = true;
         Ok(())
     }
 
-    pub fn delete_command(&mut self, idx: usize) {
-        if idx < self.draft.custom_commands.len() {
-            self.draft.custom_commands.remove(idx);
+    pub fn delete_command(&mut self, name: &str) {
+        if self.draft.commands.remove(name).is_some() {
             self.dirty = true;
         }
     }
 
     pub fn unhide_item(&mut self, id: &str) {
-        let before = self.draft.hidden_items.len();
-        self.draft.hidden_items.retain(|x| !x.eq_ignore_ascii_case(id));
-        if self.draft.hidden_items.len() != before {
+        let before = self.draft.hidden_ids.len();
+        self.draft
+            .hidden_ids
+            .retain(|x| !x.eq_ignore_ascii_case(id));
+        if self.draft.hidden_ids.len() != before {
             self.dirty = true;
         }
     }
@@ -677,7 +677,8 @@ impl SettingsState {
             .indexed_apps
             .iter()
             .filter(|a| {
-                a.name.to_ascii_lowercase().contains(&q) || a.aumid.to_ascii_lowercase().contains(&q)
+                a.name.to_ascii_lowercase().contains(&q)
+                    || a.aumid.to_ascii_lowercase().contains(&q)
             })
             .collect()
     }

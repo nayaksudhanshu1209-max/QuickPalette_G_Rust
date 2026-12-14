@@ -8,87 +8,123 @@ mod plugins;
 mod ui;
 mod win_utils;
 
-use std::collections::HashMap;
-use std::ffi::c_void;
 use std::mem::size_of;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread;
-use std::time::Duration;
 
 use parking_lot::RwLock;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows::Win32::System::Threading::{CreateMutexW, GetLastError, ERROR_ALREADY_EXISTS};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT,
+    POINT, WPARAM,
+};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, RemoveClipboardFormatListener,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_CONTROL, VK_SHIFT,
+    HOT_KEY_MODIFIERS, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    DispatchMessageW, GetMessageW, KillTimer, MSG, PostMessageW, PostQuitMessage, SetTimer,
-    TranslateMessage, WM_APP, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_TIMER,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
+    DispatchMessageW, FindWindowW, GWLP_USERDATA, GetCursorPos, GetMessageW, GetWindowLongPtrW,
+    KillTimer, MF_SEPARATOR, MF_STRING, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    SetForegroundWindow, SetTimer, SetWindowLongPtrW, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage,
+    WINDOW_EX_STYLE, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY, WM_HOTKEY, WM_LBUTTONUP,
+    WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::ai::AiRuntime;
 use crate::ai::types::AiEvent;
 use crate::config::AppConfig;
-use crate::hooks::clipboard_listener::ClipboardListener;
-use crate::hooks::hotkey_hook::HotkeyHook;
-use crate::hooks::wm;
+use crate::hooks::{HookManager, wm};
 use crate::icons::IconEngine;
 use crate::plugins::PluginRegistry;
 use crate::plugins::clipboard::ClipboardPlugin;
-use crate::plugins::types::{AppContext, ExecOutcome, ResultAction, SearchResult};
-use crate::ui::context_menu::{
-    ContextAction, move_to_recycle_bin, rename_file_inline, resolve_custom_icon_key,
-    reveal_in_explorer, show_result_context_menu,
-};
 use crate::ui::palette::PaletteWindow;
 use crate::ui::settings::SettingsWindow;
-use crate::win_utils::clipboard_io::write_clipboard_text;
-use crate::win_utils::{ComGuard, foreground_window, has_active_editable_caret, shell_open, to_wide_null};
+use crate::win_utils::{OleGuard, to_wide_null};
 
 const SINGLE_INSTANCE_MUTEX: PCWSTR = w!("Local\\QuickPalette_SingleInstance_Mutex_v1");
+const HOST_CLASS_NAME: PCWSTR = w!("QuickPaletteHostWindowClass");
+const GLOBAL_HOTKEY_ID: i32 = 1;
 const TRAY_ICON_ID: u32 = 1;
-const WM_TRAY_CALLBACK: u32 = WM_APP + 90;
 const SESSION_PRUNE_TIMER_ID: usize = 9001;
 const SESSION_PRUNE_INTERVAL_MS: u32 = 15 * 60 * 1_000;
 
-/// Top-level runtime container owned on the main UI thread.
+const TRAY_CMD_SHOW: u32 = 101;
+const TRAY_CMD_SETTINGS: u32 = 102;
+const TRAY_CMD_RELOAD: u32 = 103;
+const TRAY_CMD_EXIT: u32 = 104;
+
+struct MutexGuard(HANDLE);
+
+impl Drop for MutexGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Top-level runtime container owned by the hidden Win32 host window on the UI thread.
 struct QuickPaletteApp {
+    host_hwnd: HWND,
     shutdown: Arc<AtomicBool>,
     config_lock: Arc<RwLock<AppConfig>>,
     plugins: PluginRegistry,
     clipboard: ClipboardPlugin,
     icons: Arc<IconEngine>,
     ai: Arc<AiRuntime>,
-    palette: PaletteWindow,
+    palette: Box<PaletteWindow>,
     settings: Option<Box<SettingsWindow>>,
-    hotkey: Option<HotkeyHook>,
-    clip_listener: Option<ClipboardListener>,
+    hotkey_registered: bool,
+    clip_listener_registered: bool,
     tray_registered: bool,
-    last_results: Vec<SearchResult>,
-    last_prev_fg: Option<HWND>,
-    last_had_caret: bool,
 }
 
 impl QuickPaletteApp {
-    fn new(shutdown: Arc<AtomicBool>) -> Result<Box<Self>, String> {
+    fn create(hinstance: HINSTANCE, shutdown: Arc<AtomicBool>) -> Result<Box<Self>, String> {
+        register_host_class(hinstance)?;
+
+        let host_hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                HOST_CLASS_NAME,
+                w!("QuickPaletteHost"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+        }
+        .map_err(|e| format!("CreateWindowExW(Host) failed: {e}"))?;
+
         let cfg = AppConfig::load_or_default();
         let config_lock = Arc::new(RwLock::new(cfg.clone()));
 
-        let mut palette = PaletteWindow::new(&cfg, Arc::clone(&shutdown))?;
-        let main_hwnd = palette.hwnd();
+        let palette = PaletteWindow::create(hinstance, host_hwnd, Arc::clone(&config_lock))?;
+        let palette_hwnd = palette.hwnd();
 
-        let plugins = PluginRegistry::new(&cfg, Arc::clone(&shutdown), main_hwnd);
+        let plugins = PluginRegistry::new(&cfg, Arc::clone(&shutdown), host_hwnd);
         let clipboard = ClipboardPlugin::new(&cfg);
-        let icons = Arc::new(IconEngine::new(&cfg, Arc::clone(&shutdown), main_hwnd));
-        let ai = Arc::new(AiRuntime::new(main_hwnd, Arc::clone(&shutdown)));
+        let icons = Arc::new(IconEngine::new(&cfg, Arc::clone(&shutdown), host_hwnd));
+        let ai = Arc::new(AiRuntime::new(host_hwnd, Arc::clone(&shutdown)));
+
+        HookManager::init(host_hwnd, palette_hwnd, cfg.open_with_win_key);
 
         let mut app = Box::new(Self {
+            host_hwnd,
             shutdown,
             config_lock,
             plugins,
@@ -97,52 +133,62 @@ impl QuickPaletteApp {
             ai,
             palette,
             settings: None,
-            hotkey: None,
-            clip_listener: None,
+            hotkey_registered: false,
+            clip_listener_registered: false,
             tray_registered: false,
-            last_results: Vec::new(),
-            last_prev_fg: None,
-            last_had_caret: false,
         });
 
-        app.install_hooks(&cfg)?;
-        app.register_tray_icon();
+        let ptr = (&mut *app as *mut Self) as isize;
         unsafe {
-            let _ = SetTimer(Some(main_hwnd), SESSION_PRUNE_TIMER_ID, SESSION_PRUNE_INTERVAL_MS, None);
+            let _ = SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, ptr);
+            let _ = SetTimer(
+                Some(host_hwnd),
+                SESSION_PRUNE_TIMER_ID,
+                SESSION_PRUNE_INTERVAL_MS,
+                None,
+            );
         }
+
+        app.register_hotkey(&cfg);
+        app.register_clipboard_listener();
+        app.register_tray_icon(&cfg);
 
         Ok(app)
     }
 
-    fn install_hooks(&mut self, cfg: &AppConfig) -> Result<(), String> {
-        let main_hwnd = self.palette.hwnd();
-
-        if let Some(prev) = self.hotkey.take() {
-            prev.uninstall();
+    fn register_hotkey(&mut self, cfg: &AppConfig) {
+        if self.hotkey_registered {
+            let _ = unsafe { UnregisterHotKey(Some(self.host_hwnd), GLOBAL_HOTKEY_ID) };
+            self.hotkey_registered = false;
         }
-        let hk = HotkeyHook::install(main_hwnd, &cfg.hotkey)?;
-        self.hotkey = Some(hk);
-
-        if self.clip_listener.is_none() {
-            let cl = ClipboardListener::install(main_hwnd)?;
-            self.clip_listener = Some(cl);
+        let spec = cfg.parsed_hotkey();
+        let mods = HOT_KEY_MODIFIERS(spec.modifiers | MOD_NOREPEAT.0);
+        if unsafe { RegisterHotKey(Some(self.host_hwnd), GLOBAL_HOTKEY_ID, mods, spec.vk) }.is_ok() {
+            self.hotkey_registered = true;
         }
-        Ok(())
     }
 
-    fn register_tray_icon(&mut self) {
+    fn register_clipboard_listener(&mut self) {
+        if !self.clip_listener_registered
+            && unsafe { AddClipboardFormatListener(self.host_hwnd) }.is_ok()
+        {
+            self.clip_listener_registered = true;
+        }
+    }
+
+    fn register_tray_icon(&mut self, cfg: &AppConfig) {
         if self.tray_registered {
             return;
         }
         let mut nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.palette.hwnd(),
+            hWnd: self.host_hwnd,
             uID: TRAY_ICON_ID,
             uFlags: NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: WM_TRAY_CALLBACK,
+            uCallbackMessage: wm::TRAY_CALLBACK,
             ..Default::default()
         };
-        let tip = to_wide_null("QuickPalette — Alt+Space to toggle");
+        let tip = to_wide_null(&format!("QuickPalette — {} to toggle", cfg.hotkey));
         let copy_len = tip.len().min(nid.szTip.len());
         nid.szTip[..copy_len].copy_from_slice(&tip[..copy_len]);
 
@@ -157,7 +203,7 @@ impl QuickPaletteApp {
         }
         let nid = NOTIFYICONDATAW {
             cbSize: size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: self.palette.hwnd(),
+            hWnd: self.host_hwnd,
             uID: TRAY_ICON_ID,
             ..Default::default()
         };
@@ -167,228 +213,56 @@ impl QuickPaletteApp {
         self.tray_registered = false;
     }
 
-    fn toggle_palette(&mut self) {
-        if self.palette.is_visible() {
-            self.ai.cancel_active();
-            self.palette.hide();
-        } else {
-            let fg = foreground_window();
-            let prev_fg = (fg != self.palette.hwnd() && !fg.is_invalid()).then_some(fg);
-            let had_caret = has_active_editable_caret();
-            self.last_prev_fg = prev_fg;
-            self.last_had_caret = had_caret;
-
-            self.palette.show_at_active_monitor(prev_fg, had_caret);
-            self.refresh_query();
-        }
-    }
-
-    fn refresh_query(&mut self) {
-        let cfg_guard = self.config_lock.read();
-        let chip = self.palette.active_chip();
-        let trimmed = self.palette.trimmed_query();
-        let raw_query = self.palette.raw_query();
-
-        let ctx = AppContext {
-            raw_query: &raw_query,
-            trimmed_query: &trimmed,
-            config: &cfg_guard,
-            prev_fg_hwnd: self.last_prev_fg,
-            has_editable_caret: self.last_had_caret,
-        };
-
-        let results = self.plugins.query(chip.as_ref(), &ctx);
-        let max_rows = cfg_guard.max_results.clamp(3, 15) as usize;
-        let capped: Vec<SearchResult> = results.into_iter().take(max_rows).collect();
-        self.last_results = capped.clone();
-        drop(cfg_guard);
-
-        self.palette.set_results(capped, &self.icons);
-    }
-
-    fn execute_selected(&mut self, index: usize, force_admin: bool) {
-        let Some(mut result) = self.last_results.get(index).cloned() else {
+    fn show_tray_menu(&mut self) {
+        let Ok(hmenu) = (unsafe { CreatePopupMenu() }) else {
             return;
         };
-        if force_admin
-            && let ResultAction::ShellOpen { run_as_admin, .. } = &mut result.action
-        {
-            *run_as_admin = true;
-        }
-
-        let cfg_guard = self.config_lock.read();
-        let trimmed = self.palette.trimmed_query();
-        let raw_query = self.palette.raw_query();
-        let ctx = AppContext {
-            raw_query: &raw_query,
-            trimmed_query: &trimmed,
-            config: &cfg_guard,
-            prev_fg_hwnd: self.last_prev_fg,
-            has_editable_caret: self.last_had_caret,
+        let add = |id: u32, text: &str| {
+            let w = to_wide_null(text);
+            let _ = unsafe { AppendMenuW(hmenu, MF_STRING, id as usize, PCWSTR(w.as_ptr())) };
         };
+        add(TRAY_CMD_SHOW, "Toggle QuickPalette");
+        add(TRAY_CMD_SETTINGS, "Settings…");
+        add(TRAY_CMD_RELOAD, "Reload Config");
+        let _ = unsafe { AppendMenuW(hmenu, MF_SEPARATOR, 0, PCWSTR::null()) };
+        add(TRAY_CMD_EXIT, "Exit QuickPalette");
 
-        let outcome = self
-            .plugins
-            .execute_result(&result, &ctx, &self.config_lock);
-        drop(cfg_guard);
+        let mut pt = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut pt) };
+        let _ = unsafe { SetForegroundWindow(self.host_hwnd) };
+        let flags = (TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_BOTTOMALIGN).0;
+        let cmd = unsafe { TrackPopupMenuEx(hmenu, flags, pt.x, pt.y, self.host_hwnd, None) };
+        let _ = unsafe { DestroyMenu(hmenu) };
 
-        match outcome {
-            Ok(ExecOutcome::HideAndReset) => {
-                self.ai.cancel_active();
-                self.palette.hide_and_reset();
-                self.last_results.clear();
-            }
-            Ok(ExecOutcome::HideKeepState) => {
-                self.palette.hide();
-            }
-            Ok(ExecOutcome::SwitchToAskAndSend(prompt)) => {
-                self.palette.enter_ask_mode_and_send(&prompt);
-                let cfg_snap = self.config_lock.read().clone();
-                let _ = self.ai.submit_prompt(&prompt, Vec::new(), None, &cfg_snap);
-            }
-            Ok(ExecOutcome::OpenSettings) => {
-                self.palette.hide();
-                self.open_or_focus_settings();
-            }
-            Ok(ExecOutcome::ReloadConfig) => {
-                self.reload_configuration();
-            }
-            Ok(ExecOutcome::ClearIconCache) => {
-                self.icons.clear_cache();
-                self.palette.invalidate();
-            }
-            Ok(ExecOutcome::RequestExit) => {
-                self.request_exit();
-            }
-            Err(err) => {
-                self.palette.set_status_banner(Some(&err));
-                self.palette.invalidate();
-            }
-        }
-    }
-
-    fn on_context_menu_requested(&mut self, index: usize, screen_x: i32, screen_y: i32) {
-        let Some(result) = self.last_results.get(index).cloned() else {
-            return;
-        };
-        let has_custom = resolve_custom_icon_key(&result)
-            .is_some_and(|k| self.icons.has_custom_override(&k));
-
-        let chosen = show_result_context_menu(
-            self.palette.hwnd(),
-            screen_x,
-            screen_y,
-            &result,
-            has_custom,
-        );
-        let Some(action) = chosen else {
-            return;
-        };
-
-        match action {
-            ContextAction::Open => {
-                let admin = is_key_down(VK_CONTROL) && is_key_down(VK_SHIFT);
-                self.execute_selected(index, admin);
-            }
-            ContextAction::RunAsAdmin => {
-                self.execute_selected(index, true);
-            }
-            ContextAction::OpenFileLocation(path) => {
-                let _ = reveal_in_explorer(&path);
-                self.palette.hide_and_reset();
-            }
-            ContextAction::CopyTarget(text) => {
-                let _ = write_clipboard_text(&text);
-                self.palette.hide_and_reset();
-            }
-            ContextAction::BeginInlineRename(path) => {
-                self.palette.begin_inline_rename(path);
-            }
-            ContextAction::MoveToRecycleBin(path) => {
-                if move_to_recycle_bin(self.palette.hwnd(), &path).is_ok() {
-                    self.plugins.notify_file_removed(&path);
-                    self.refresh_query();
-                }
-            }
-            ContextAction::TogglePinClip(clip_id) => {
-                self.clipboard.toggle_pin(&clip_id);
-                self.refresh_query();
-            }
-            ContextAction::DeleteClip(clip_id) => {
-                if let Some(img_path) = self.clipboard.image_path_for(&clip_id) {
-                    self.icons.invalidate_thumbnail(&img_path);
-                }
-                self.clipboard.remove_clip(&clip_id);
-                self.refresh_query();
-            }
-            ContextAction::SetCustomIcon(key) => {
-                if let Some(img_path) = pick_icon_image_file(self.palette.hwnd())
-                    && self.icons.import_custom_icon(&key, &img_path).is_ok()
-                {
-                    self.palette.invalidate();
-                }
-            }
-            ContextAction::ResetCustomIcon(key) => {
-                self.icons.remove_custom_icon(&key);
-                self.palette.invalidate();
-            }
-            ContextAction::HideItem(id) => {
-                let mut cfg = self.config_lock.write();
-                if !cfg.hidden_items.iter().any(|h| h.eq_ignore_ascii_case(&id)) {
-                    cfg.hidden_items.push(id);
-                    let _ = cfg.save();
-                }
-                drop(cfg);
-                self.refresh_query();
-            }
-        }
-    }
-
-    fn commit_inline_rename(&mut self, old_path: &PathBuf, new_name: &str) {
-        match rename_file_inline(old_path, new_name) {
-            Ok(new_path) => {
-                self.plugins.notify_file_renamed(old_path, &new_path);
-                self.palette.finish_inline_rename(None);
-                self.refresh_query();
-            }
-            Err(err) => {
-                self.palette.set_status_banner(Some(&err));
-                self.palette.invalidate();
-            }
+        match cmd.0 as u32 {
+            TRAY_CMD_SHOW => self.palette.toggle(),
+            TRAY_CMD_SETTINGS => self.open_or_focus_settings(),
+            TRAY_CMD_RELOAD => self.reload_configuration(),
+            TRAY_CMD_EXIT => self.request_exit(),
+            _ => {}
         }
     }
 
     fn on_clipboard_updated(&mut self) {
         if let Some(hint) = self.clipboard.capture_from_system_clipboard() {
             self.plugins.set_recent_clip(Some(hint));
-            if self.palette.is_visible() && self.palette.trimmed_query().is_empty() {
-                self.refresh_query();
-            }
+            self.palette.on_clipboard_update();
         }
     }
 
     fn on_ai_events_ready(&mut self) {
         let events = self.ai.poll_events();
         for ev in events {
-            match ev {
-                AiEvent::TestConnectionResult {
-                    model_id,
-                    ok,
-                    detail,
-                    ..
-                } => {
-                    if let Some(sw) = self.settings.as_mut()
-                        && sw.is_alive()
-                    {
-                        sw.on_test_connection_result(&model_id, ok, detail);
-                    }
-                }
-                _ => {
-                    if let Some(banner) = self.ai.status_banner() {
-                        self.palette.set_status_banner(Some(&banner));
-                    }
-                    self.palette.invalidate();
-                }
+            if let AiEvent::TestConnectionResult {
+                model_id,
+                ok,
+                detail,
+                ..
+            } = ev
+                && let Some(sw) = self.settings.as_mut()
+                && sw.is_alive()
+            {
+                sw.on_test_connection_result(&model_id, ok, detail);
             }
         }
     }
@@ -403,166 +277,200 @@ impl QuickPaletteApp {
         }
 
         let apps = self.plugins.indexed_apps_snapshot();
-        let palette_hwnd = self.palette.hwnd();
-        let cfg_lock = Arc::clone(&self.config_lock);
-        let icons = Arc::clone(&self.icons);
-        let ai = Arc::clone(&self.ai);
-
-        let on_apply = Box::new(move |new_cfg: &AppConfig| {
-            let _ = shell_open("", None, None, false); // keep closure clean below
-            let _ = new_cfg;
-        });
-
-        match SettingsWindow::open(palette_hwnd, cfg_lock, icons, ai, apps, Some(on_apply)) {
-            Ok(win) => {
-                self.settings = Some(win);
-            }
-            Err(err) => {
-                self.palette.set_status_banner(Some(&err));
-                self.palette.invalidate();
-            }
+        if let Ok(win) = SettingsWindow::open(
+            self.host_hwnd,
+            Arc::clone(&self.config_lock),
+            Arc::clone(&self.icons),
+            Arc::clone(&self.ai),
+            apps,
+            None,
+        ) {
+            self.settings = Some(win);
         }
     }
 
     fn reload_configuration(&mut self) {
         let fresh = AppConfig::load_or_default();
         *self.config_lock.write() = fresh.clone();
+        self.register_hotkey(&fresh);
+        HookManager::set_open_with_win_key(fresh.open_with_win_key);
         self.plugins.on_reload_config(&fresh);
         self.clipboard.on_reload_config(&fresh);
         self.icons.on_reload_config(&fresh);
         self.ai.clear_cooldowns();
-        let _ = self.install_hooks(&fresh);
-        self.palette.apply_config(&fresh);
-        self.refresh_query();
+        self.palette.reload_config();
     }
 
-    fn request_exit(&mut self) {
+    fn teardown(&mut self) {
+        HookManager::uninstall_all();
         self.shutdown.store(true, Ordering::Release);
         self.ai.cancel_active();
         self.icons.wake_for_shutdown();
-        if let Some(hk) = self.hotkey.take() {
-            hk.uninstall();
+
+        if self.hotkey_registered {
+            let _ = unsafe { UnregisterHotKey(Some(self.host_hwnd), GLOBAL_HOTKEY_ID) };
+            self.hotkey_registered = false;
         }
-        if let Some(cl) = self.clip_listener.take() {
-            cl.uninstall();
+        if self.clip_listener_registered {
+            let _ = unsafe { RemoveClipboardFormatListener(self.host_hwnd) };
+            self.clip_listener_registered = false;
         }
         self.remove_tray_icon();
-        let main_hwnd = self.palette.hwnd();
-        if !main_hwnd.is_invalid() {
-            unsafe {
-                let _ = KillTimer(Some(main_hwnd), SESSION_PRUNE_TIMER_ID);
-                let _ = PostMessageW(Some(main_hwnd), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
+        if !self.host_hwnd.is_invalid() {
+            let _ = unsafe { KillTimer(Some(self.host_hwnd), SESSION_PRUNE_TIMER_ID) };
+        }
+        self.palette.destroy();
+    }
+
+    fn request_exit(&mut self) {
+        self.teardown();
+        if !self.host_hwnd.is_invalid() {
+            let _ = unsafe { DestroyWindow(self.host_hwnd) };
         }
     }
 }
 
 impl Drop for QuickPaletteApp {
     fn drop(&mut self) {
-        self.shutdown.store(true, Ordering::Release);
-        self.ai.cancel_active();
-        self.icons.wake_for_shutdown();
-        if let Some(hk) = self.hotkey.take() {
-            hk.uninstall();
-        }
-        if let Some(cl) = self.clip_listener.take() {
-            cl.uninstall();
-        }
-        self.remove_tray_icon();
+        self.teardown();
     }
 }
 
-fn is_key_down(vk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY) -> bool {
-    (unsafe { GetKeyState(i32::from(vk.0)) } as u16 & 0x8000) != 0
-}
-
-fn ensure_single_instance() -> Option<windows::Win32::Foundation::HANDLE> {
-    let handle = unsafe { CreateMutexW(None, false, SINGLE_INSTANCE_MUTEX) }.ok()?;
-    let last_err = unsafe { GetLastError() };
-    if last_err == ERROR_ALREADY_EXISTS {
-        return None;
+fn register_host_class(hinstance: HINSTANCE) -> Result<(), String> {
+    let wc = WNDCLASSEXW {
+        cbSize: size_of::<WNDCLASSEXW>() as u32,
+        lpfnWndProc: Some(host_wnd_proc),
+        hInstance: hinstance,
+        lpszClassName: HOST_CLASS_NAME,
+        ..Default::default()
+    };
+    if unsafe { RegisterClassExW(&wc) } == 0 {
+        return Err("RegisterClassExW failed for QuickPaletteHostWindowClass".to_string());
     }
-    Some(handle)
+    Ok(())
 }
 
-fn main() {
-    let Some(_instance_mutex) = ensure_single_instance() else {
-        return;
-    };
+unsafe extern "system" fn host_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    let ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut QuickPaletteApp;
+    if !ptr.is_null() {
+        let app = unsafe { &mut *ptr };
 
-    let Ok(_com) = ComGuard::init_sta() else {
-        return;
-    };
-
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let Ok(mut app) = QuickPaletteApp::new(Arc::clone(&shutdown)) else {
-        return;
-    };
-
-    let main_hwnd = app.palette.hwnd();
-    let mut app_ptr_map: HashMap<usize, *mut QuickPaletteApp> = HashMap::new();
-    app_ptr_map.insert(main_hwnd.0 as usize, &mut *app as *mut QuickPaletteApp);
-
-    // Pump Win32 message loop, dispatching `wm::*` signals from the palette/hook layer
-    // onto `QuickPaletteApp` cleanly while keeping Settings window messages routed.
-    let mut msg = MSG::default();
-    while !shutdown.load(Ordering::Acquire) {
-        let ret = unsafe { GetMessageW(&mut msg, None, 0, 0) };
-        if ret.0 <= 0 {
-            break;
-        }
-
-        // Clean up destroyed Settings window pointer if closed.
         if let Some(sw) = app.settings.as_ref()
             && !sw.is_alive()
         {
             app.settings = None;
         }
 
-        match msg.message {
-            WM_HOTKEY => {
-                app.toggle_palette();
-                continue;
+        match msg {
+            WM_HOTKEY if wparam.0 as i32 == GLOBAL_HOTKEY_ID => {
+                app.palette.toggle();
+                return LRESULT(0);
             }
-            m if m == wm::CLIPBOARD_UPDATED => {
+            WM_CLIPBOARDUPDATE => {
                 app.on_clipboard_updated();
-                continue;
+                return LRESULT(0);
+            }
+            m if m == wm::TOGGLE_PALETTE => {
+                app.palette.toggle();
+                return LRESULT(0);
+            }
+            m if m == wm::SHOW_PALETTE => {
+                app.palette.show_root();
+                return LRESULT(0);
+            }
+            m if m == wm::TRAY_CALLBACK => {
+                let mouse_msg = (lparam.0 & 0xFFFF) as u32;
+                if mouse_msg == WM_LBUTTONUP {
+                    app.palette.toggle();
+                } else if mouse_msg == WM_RBUTTONUP {
+                    app.show_tray_menu();
+                }
+                return LRESULT(0);
             }
             m if m == wm::AI_EVENT => {
                 app.on_ai_events_ready();
-                continue;
+                return LRESULT(0);
             }
             m if m == wm::RELOAD_CONFIG => {
                 app.reload_configuration();
-                continue;
+                return LRESULT(0);
             }
             m if m == wm::OPEN_SETTINGS => {
                 app.open_or_focus_settings();
-                continue;
+                return LRESULT(0);
             }
-            WM_TIMER if msg.hwnd == main_hwnd && msg.wParam.0 == SESSION_PRUNE_TIMER_ID => {
+            m if m == wm::REQUEST_EXIT => {
+                app.request_exit();
+                return LRESULT(0);
+            }
+            WM_TIMER if wparam.0 == SESSION_PRUNE_TIMER_ID => {
                 app.ai.store.load_and_prune();
-                continue;
+                return LRESULT(0);
             }
-            WM_DESTROY if msg.hwnd == main_hwnd => {
-                shutdown.store(true, Ordering::Release);
+            WM_CLOSE => {
+                app.request_exit();
+                return LRESULT(0);
+            }
+            WM_DESTROY => {
+                unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0) };
                 unsafe { PostQuitMessage(0) };
-                break;
+                return LRESULT(0);
             }
             _ => {}
         }
+    }
+    unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+}
 
+fn ensure_single_instance(silent: bool) -> Option<MutexGuard> {
+    let handle = unsafe { CreateMutexW(None, false, SINGLE_INSTANCE_MUTEX) }.ok()?;
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let _ = unsafe { CloseHandle(handle) };
+        if !silent
+            && let Ok(existing) = unsafe { FindWindowW(HOST_CLASS_NAME, PCWSTR::null()) }
+            && !existing.is_invalid()
+        {
+            let _ = unsafe { PostMessageW(Some(existing), wm::SHOW_PALETTE, WPARAM(0), LPARAM(0)) };
+        }
+        return None;
+    }
+    Some(MutexGuard(handle))
+}
+
+fn main() {
+    let silent = std::env::args().any(|a| a.eq_ignore_ascii_case("--silent"));
+    let Some(_instance_guard) = ensure_single_instance(silent) else {
+        return;
+    };
+
+    let Ok(_ole) = OleGuard::init() else {
+        return;
+    };
+
+    let Ok(hmod) = (unsafe { GetModuleHandleW(None) }) else {
+        return;
+    };
+    let hinstance = HINSTANCE::from(hmod);
+
+    let shutdown = Arc::new(AtomicBool::new(false));
+    let Ok(mut app) = QuickPaletteApp::create(hinstance, Arc::clone(&shutdown)) else {
+        return;
+    };
+
+    if !silent {
+        app.palette.show_root();
+    }
+
+    let mut msg = MSG::default();
+    while unsafe { GetMessageW(&mut msg, None, 0, 0) }.0 > 0 {
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
-
-        // Give background workers a micro-yield only if shutdown was just triggered.
-        let _ = &app_ptr_map;
-        let _ = Duration::from_millis(0);
-        let _ = thread::yield_now();
     }
-
-    let _ = LRESULT(0);
-    let _ = c_void::default();
 }

@@ -1,6 +1,7 @@
 pub mod apps;
 pub mod bangs;
 pub mod calculator;
+pub mod clipboard;
 pub mod commands;
 pub mod commands_sys;
 pub mod files;

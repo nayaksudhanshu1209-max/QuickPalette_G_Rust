@@ -215,8 +215,11 @@ impl<'a> ViewBoxCanvas<'a> {
     }
 
     pub(super) fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32) {
+        let mut pt = D2D1_ELLIPSE::default().point;
+        pt.X = self.ox + cx * self.scale;
+        pt.Y = self.oy + cy * self.scale;
         let el = D2D1_ELLIPSE {
-            point: self.pt(cx, cy),
+            point: pt,
             radiusX: rx * self.scale,
             radiusY: ry * self.scale,
         };
@@ -224,8 +227,11 @@ impl<'a> ViewBoxCanvas<'a> {
     }
 
     pub(super) fn fill_circle(&self, cx: f32, cy: f32, r: f32) {
+        let mut pt = D2D1_ELLIPSE::default().point;
+        pt.X = self.ox + cx * self.scale;
+        pt.Y = self.oy + cy * self.scale;
         let el = D2D1_ELLIPSE {
-            point: self.pt(cx, cy),
+            point: pt,
             radiusX: r * self.scale,
             radiusY: r * self.scale,
         };
@@ -242,13 +248,19 @@ impl<'a> ViewBoxCanvas<'a> {
         let Ok(sink) = (unsafe { path.Open() }) else {
             return;
         };
+        let mut first = D2D1_ELLIPSE::default().point;
+        first.X = self.ox + pts[0].0 * self.scale;
+        first.Y = self.oy + pts[0].1 * self.scale;
         unsafe {
             sink.BeginFigure(
-                self.pt(pts[0].0, pts[0].1),
+                first,
                 if filled { D2D1_FIGURE_BEGIN_FILLED } else { D2D1_FIGURE_BEGIN_HOLLOW },
             );
             for &(x, y) in &pts[1..] {
-                sink.AddLine(self.pt(x, y));
+                let mut p = D2D1_ELLIPSE::default().point;
+                p.X = self.ox + x * self.scale;
+                p.Y = self.oy + y * self.scale;
+                sink.AddLine(p);
             }
             sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });
             if sink.Close().is_ok() {

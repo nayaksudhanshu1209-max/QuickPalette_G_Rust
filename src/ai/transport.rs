@@ -5,8 +5,7 @@ use std::time::Instant;
 
 use windows::Win32::Networking::WinHttp::{
     WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD, WINHTTP_ADDREQ_FLAG_REPLACE,
-    WINHTTP_DEFAULT_ACCEPT_TYPES, WINHTTP_FLAG_SECURE, WINHTTP_NO_PROXY_BYPASS,
-    WINHTTP_NO_PROXY_NAME, WINHTTP_NO_REFERER, WINHTTP_QUERY_CONTENT_TYPE,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPEN_REQUEST_FLAGS, WINHTTP_QUERY_CONTENT_TYPE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders,
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
@@ -250,8 +249,8 @@ fn open_and_send_post(
         WinHttpOpen(
             w!("QuickPalette/1.0"),
             WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            WINHTTP_NO_PROXY_NAME,
-            WINHTTP_NO_PROXY_BYPASS,
+            PCWSTR::null(),
+            PCWSTR::null(),
             0,
         )
     })
@@ -286,15 +285,19 @@ fn open_and_send_post(
     })?;
 
     let path_w = to_wide_null(&endpoint.path_and_query);
-    let flags = if endpoint.secure { WINHTTP_FLAG_SECURE } else { 0 };
+    let flags = if endpoint.secure {
+        WINHTTP_FLAG_SECURE
+    } else {
+        WINHTTP_OPEN_REQUEST_FLAGS(0)
+    };
     let request = HInternetGuard::new(unsafe {
         WinHttpOpenRequest(
             connect.raw(),
             w!("POST"),
             PCWSTR(path_w.as_ptr()),
             PCWSTR::null(),
-            WINHTTP_NO_REFERER,
-            WINHTTP_DEFAULT_ACCEPT_TYPES,
+            PCWSTR::null(),
+            std::ptr::null(),
             flags,
         )
     })
@@ -382,7 +385,7 @@ fn query_status_code(hreq: *mut c_void) -> Result<u16, ProviderError> {
             PCWSTR::null(),
             Some((&mut code as *mut u32).cast::<c_void>()),
             &mut len,
-            None,
+            std::ptr::null_mut(),
         )
     }
     .map_err(|e| {
@@ -405,7 +408,7 @@ fn query_content_type(hreq: *mut c_void) -> Option<String> {
             PCWSTR::null(),
             Some(buf.as_mut_ptr().cast::<c_void>()),
             &mut byte_len,
-            None,
+            std::ptr::null_mut(),
         )
     }
     .ok()?;

@@ -315,7 +315,14 @@ impl PaletteWindow {
             cfg.search_box_position == SearchBoxPosition::Bottom,
         );
 
-        let vis_rows = self.visible_rows_slice();
+        let cap = cfg.max_results.clamp(3, 15) as usize;
+        let vis_rows: &[PaletteRowView] = if self.rows.is_empty() {
+            &[]
+        } else {
+            let start = self.scroll_offset.min(self.rows.len());
+            let end = (start + cap).min(self.rows.len());
+            &self.rows[start..end]
+        };
         let vis_sel = self.selected_idx.saturating_sub(self.scroll_offset);
         let frame = RenderFrame {
             screen_left: rect.left, screen_top: rect.top,
