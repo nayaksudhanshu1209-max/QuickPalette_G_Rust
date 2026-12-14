@@ -311,6 +311,8 @@ pub fn result_to_row_view(res: &SearchResult) -> PaletteRowView {
         badge: res.badge.clone(),
         category: (!res.category.is_empty()).then(|| res.category.clone()),
         pinned: res.pinned,
+        icon: Some(res.icon.clone()),
+        thumb_path: None,
     }
 }
 

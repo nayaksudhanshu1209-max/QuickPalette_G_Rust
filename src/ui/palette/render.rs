@@ -28,7 +28,10 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::UI::WindowsAndMessaging::{ULW_ALPHA, UpdateLayeredWindow};
 use windows::core::{BOOL, PCWSTR, w};
 
+use crate::ai::types::AiChatSession;
 use crate::config::{AppConfig, BorderStyle, ResolvedTheme, Rgba};
+use crate::icons::IconEngine;
+use crate::ui::markdown::{AiChatView, AiChatViewState, ChatHitTarget, MdThemeColors};
 use crate::win_utils::to_wide_null;
 
 use super::input::InputState;
@@ -43,6 +46,10 @@ pub struct RenderFrame<'a> {
     pub alpha_mult: f32,
     pub layout: &'a PaletteLayout,
     pub rows: &'a [PaletteRowView],
+    pub icons: &'a IconEngine,
+    pub ai_session: Option<&'a AiChatSession>,
+    pub ai_status_banner: Option<&'a str>,
+    pub ai_generating: bool,
     pub selected_idx: usize,
     pub hovered_idx: Option<usize>,
     pub dock_focused: Option<usize>,
@@ -59,9 +66,10 @@ pub struct RenderFrame<'a> {
 /// Hardware-antialiased Direct2D + DirectWrite renderer backed by a 32bpp premultiplied DIB
 /// presented atomically via `UpdateLayeredWindow` (zero alpha corruption, `< 16 ms` wake-to-paint).
 pub struct PaletteRenderer {
-    _d2d_factory: ID2D1Factory,
+    pub(super) d2d_factory: ID2D1Factory,
     pub(super) dwrite: IDWriteFactory,
     pub(super) rt: ID2D1DCRenderTarget,
+    ai_chat_view: AiChatView,
     mem_dc: HDC,
     dib_bmp: HBITMAP,
     old_obj: HGDIOBJ,
@@ -104,20 +112,23 @@ impl PaletteRenderer {
             return Err("CreateCompatibleDC failed".to_string());
         }
 
+        let size = cfg.font_size as f32;
         let (input_fmt, title_fmt, sub_fmt, badge_fmt, chip_fmt) =
-            build_text_formats(&dwrite, &cfg.font_family, cfg.font_size as f32)?;
+            build_text_formats(&dwrite, &cfg.font_family, size)?;
+        let ai_chat_view = AiChatView::new(dwrite.clone(), &cfg.font_family, "Consolas", size)?;
 
         Ok(Self {
-            _d2d_factory: d2d_factory,
+            d2d_factory,
             dwrite,
             rt,
+            ai_chat_view,
             mem_dc,
             dib_bmp: HBITMAP::default(),
             old_obj: HGDIOBJ::default(),
             surface_w: 0,
             surface_h: 0,
             font_family: cfg.font_family.clone(),
-            font_size: cfg.font_size as f32,
+            font_size: size,
             input_fmt,
             title_fmt,
             sub_fmt,
@@ -139,6 +150,9 @@ impl PaletteRenderer {
             self.chip_fmt = c;
             self.font_family = cfg.font_family.clone();
             self.font_size = size;
+            if let Ok(chat) = AiChatView::new(self.dwrite.clone(), &cfg.font_family, "Consolas", size) {
+                self.ai_chat_view = chat;
+            }
         }
     }
 
@@ -189,7 +203,8 @@ impl PaletteRenderer {
         cfg: &AppConfig,
         theme: &ResolvedTheme,
         frame: &RenderFrame<'_>,
-    ) -> Result<(), String> {
+        ai_view_state: &mut AiChatViewState,
+    ) -> Result<Vec<ChatHitTarget>, String> {
         let px_w = ((frame.layout.width_dip * frame.dpi_scale).ceil() as i32).max(1);
         let px_h = ((frame.render_height_dip * frame.dpi_scale).ceil() as i32).max(1);
         self.ensure_surface(px_w, px_h)?;
@@ -215,7 +230,7 @@ impl PaletteRenderer {
             }));
         }
 
-        self.draw_scene(cfg, theme, frame);
+        let chat_hits = self.draw_scene(cfg, theme, frame, ai_view_state);
         unsafe { self.rt.EndDraw(None, None) }
             .map_err(|e| format!("Direct2D EndDraw failed: {e}"))?;
 
@@ -244,7 +259,9 @@ impl PaletteRenderer {
                 ULW_ALPHA,
             )
         }
-        .map_err(|e| format!("UpdateLayeredWindow failed: {e}"))
+        .map_err(|e| format!("UpdateLayeredWindow failed: {e}"))?;
+
+        Ok(chat_hits)
     }
 
     fn ensure_surface(&mut self, w: i32, h: i32) -> Result<(), String> {
@@ -353,13 +370,18 @@ impl PaletteRenderer {
         .map_err(|_| ())
     }
 
-    fn draw_scene(&self, cfg: &AppConfig, theme: &ResolvedTheme, f: &RenderFrame<'_>) {
+    fn draw_scene(
+        &self,
+        cfg: &AppConfig,
+        theme: &ResolvedTheme,
+        f: &RenderFrame<'_>,
+        ai_view_state: &mut AiChatViewState,
+    ) -> Vec<ChatHitTarget> {
         let radius = cfg.corner_radius as f32;
         let w = f.layout.width_dip;
         let h = f.render_height_dip;
         let outer = RectF::new(0.5, 0.5, (w - 1.0).max(1.0), (h - 1.0).max(1.0));
 
-        // Main rounded container + subtle dark-theme top specular hairline + outer border.
         self.fill_rr(outer, radius, theme.bg);
         if !theme.is_light {
             let inset = (radius * 0.75).max(8.0);
@@ -370,17 +392,45 @@ impl PaletteRenderer {
             self.stroke_rr(outer, radius, theme.border, stroke);
         }
 
-        // Sub-panels implemented in `render_panels.rs`.
         self.draw_input_bar(cfg, theme, f);
         if f.layout.dock_rect.is_some() {
             self.draw_quick_dock(cfg, theme, f);
         }
-        if !f.rows.is_empty() && f.layout.rows_rect.h > 4.0 {
+
+        let mut chat_hits = Vec::new();
+        if let Some(chat_rc) = f.layout.chat_rect {
+            let div_y = if chat_rc.y <= f.layout.input_rect.y {
+                chat_rc.bottom()
+            } else {
+                chat_rc.y
+            };
+            self.draw_line(14.0, div_y, w - 14.0, div_y, theme.divider, 1.0);
+            let md_colors = MdThemeColors::from_base_colors(
+                theme.bg_solid,
+                theme.surface_elevated,
+                theme.text_primary,
+                theme.text_muted,
+                theme.accent,
+                theme.border,
+            );
+            chat_hits = self.ai_chat_view.render_conversation(
+                &self.rt,
+                chat_rc,
+                f.ai_session,
+                f.ai_status_banner,
+                f.ai_generating,
+                &md_colors,
+                f.icons,
+                ai_view_state,
+            );
+        } else if !f.rows.is_empty() && f.layout.rows_rect.h > 4.0 {
             self.draw_rows(cfg, theme, f);
         }
+
         if let Some(pop) = f.popover {
             self.draw_opaque_popover(theme, f, pop, radius);
         }
+        chat_hits
     }
 }
 

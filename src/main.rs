@@ -78,8 +78,8 @@ struct QuickPaletteApp {
     host_hwnd: HWND,
     shutdown: Arc<AtomicBool>,
     config_lock: Arc<RwLock<AppConfig>>,
-    plugins: PluginRegistry,
-    clipboard: ClipboardPlugin,
+    plugins: Arc<PluginRegistry>,
+    clipboard: Arc<ClipboardPlugin>,
     icons: Arc<IconEngine>,
     ai: Arc<AiRuntime>,
     palette: Box<PaletteWindow>,
@@ -114,13 +114,21 @@ impl QuickPaletteApp {
         let cfg = AppConfig::load_or_default();
         let config_lock = Arc::new(RwLock::new(cfg.clone()));
 
-        let palette = PaletteWindow::create(hinstance, host_hwnd, Arc::clone(&config_lock))?;
-        let palette_hwnd = palette.hwnd();
-
-        let plugins = PluginRegistry::new(&cfg, Arc::clone(&shutdown), host_hwnd);
-        let clipboard = ClipboardPlugin::new(&cfg);
+        let plugins = Arc::new(PluginRegistry::new(&cfg, Arc::clone(&shutdown), host_hwnd));
+        let clipboard = Arc::new(ClipboardPlugin::new(&cfg));
         let icons = Arc::new(IconEngine::new(&cfg, Arc::clone(&shutdown), host_hwnd));
         let ai = Arc::new(AiRuntime::new(host_hwnd, Arc::clone(&shutdown)));
+
+        let palette = PaletteWindow::create(
+            hinstance,
+            host_hwnd,
+            Arc::clone(&config_lock),
+            Arc::clone(&plugins),
+            Arc::clone(&clipboard),
+            Arc::clone(&icons),
+            Arc::clone(&ai),
+        )?;
+        let palette_hwnd = palette.hwnd();
 
         HookManager::init(host_hwnd, palette_hwnd, cfg.open_with_win_key);
 
@@ -253,18 +261,28 @@ impl QuickPaletteApp {
 
     fn on_ai_events_ready(&mut self) {
         let events = self.ai.poll_events();
+        let mut saw_chat_event = false;
         for ev in events {
-            if let AiEvent::TestConnectionResult {
-                model_id,
-                ok,
-                detail,
-                ..
-            } = ev
-                && let Some(sw) = self.settings.as_mut()
-                && sw.is_alive()
-            {
-                sw.on_test_connection_result(&model_id, ok, detail);
+            match ev {
+                AiEvent::TestConnectionResult {
+                    model_id,
+                    ok,
+                    detail,
+                    ..
+                } => {
+                    if let Some(sw) = self.settings.as_mut()
+                        && sw.is_alive()
+                    {
+                        sw.on_test_connection_result(&model_id, ok, detail);
+                    }
+                }
+                _ => {
+                    saw_chat_event = true;
+                }
             }
+        }
+        if saw_chat_event {
+            self.palette.on_ai_updated();
         }
     }
 
@@ -395,6 +413,10 @@ unsafe extern "system" fn host_wnd_proc(
             }
             m if m == wm::AI_EVENT => {
                 app.on_ai_events_ready();
+                return LRESULT(0);
+            }
+            m if m == wm::ICON_READY => {
+                app.palette.on_icon_ready();
                 return LRESULT(0);
             }
             m if m == wm::RELOAD_CONFIG => {

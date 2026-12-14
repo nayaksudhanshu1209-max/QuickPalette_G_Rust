@@ -1,14 +1,17 @@
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, ReleaseCapture, SetCapture, VK_1, VK_9, VK_A, VK_BACK, VK_C, VK_CONTROL,
-    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_HOME, VK_LEFT, VK_M, VK_MENU, VK_N, VK_NEXT, VK_O,
-    VK_OEM_COMMA, VK_P, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V, VK_X,
+    VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F2, VK_HOME, VK_LEFT, VK_M, VK_MENU, VK_N, VK_NEXT,
+    VK_O, VK_OEM_COMMA, VK_P, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_TAB, VK_UP, VK_V, VK_X,
 };
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use crate::config::SearchBoxPosition;
 use crate::hooks::{NOFOCUS_MOD_CTRL, NOFOCUS_MOD_SHIFT, wm};
-use crate::win_utils::clipboard_io::{read_clipboard_text, write_clipboard_text};
+use crate::ui::markdown::{ChatHitTarget, MdHitTarget};
+use crate::win_utils::clipboard_io::{
+    read_clipboard_image_png, read_clipboard_text, write_clipboard_text,
+};
 use crate::win_utils::shell_ops::pick_image_files;
 
 use super::PaletteWindow;
@@ -40,14 +43,15 @@ impl PaletteWindow {
         if alt && !ctrl && (VK_1.0..=VK_9.0).contains(&vk16) {
             let abs = self.scroll_offset + (vk16 - VK_1.0) as usize;
             if abs < self.rows.len() {
-                self.activate_row(abs);
+                self.activate_row(abs, false);
             }
             return;
         }
 
         match vk16 {
             x if x == VK_ESCAPE.0 => self.handle_escape(),
-            x if x == VK_RETURN.0 => self.handle_enter(shift),
+            x if x == VK_RETURN.0 => self.handle_enter(shift, ctrl),
+            x if x == VK_F2.0 && !ctrl && !alt => self.begin_inline_rename_for_selected(),
             x if x == VK_TAB.0 => {
                 if !shift && self.input.accept_ghost_completion() {
                     self.on_input_changed();
@@ -56,20 +60,40 @@ impl PaletteWindow {
                 }
             }
             x if x == VK_UP.0 => {
-                self.dock_focused = None;
-                self.step_selection(if self.is_bottom_anchor() { 1 } else { -1 });
+                if self.layout.chat_rect.is_some() && self.input.is_empty() {
+                    self.ai_view_state.scroll_by(-48.0);
+                    self.repaint();
+                } else {
+                    self.dock_focused = None;
+                    self.step_selection(if self.is_bottom_anchor() { 1 } else { -1 });
+                }
             }
             x if x == VK_DOWN.0 => {
-                self.dock_focused = None;
-                self.step_selection(if self.is_bottom_anchor() { -1 } else { 1 });
+                if self.layout.chat_rect.is_some() && self.input.is_empty() {
+                    self.ai_view_state.scroll_by(48.0);
+                    self.repaint();
+                } else {
+                    self.dock_focused = None;
+                    self.step_selection(if self.is_bottom_anchor() { -1 } else { 1 });
+                }
             }
             x if x == VK_PRIOR.0 => {
-                let p = self.viewport_capacity() as isize;
-                self.step_selection(if self.is_bottom_anchor() { p } else { -p });
+                if self.layout.chat_rect.is_some() {
+                    self.ai_view_state.scroll_by(-180.0);
+                    self.repaint();
+                } else {
+                    let p = self.viewport_capacity() as isize;
+                    self.step_selection(if self.is_bottom_anchor() { p } else { -p });
+                }
             }
             x if x == VK_NEXT.0 => {
-                let p = self.viewport_capacity() as isize;
-                self.step_selection(if self.is_bottom_anchor() { -p } else { p });
+                if self.layout.chat_rect.is_some() {
+                    self.ai_view_state.scroll_by(180.0);
+                    self.repaint();
+                } else {
+                    let p = self.viewport_capacity() as isize;
+                    self.step_selection(if self.is_bottom_anchor() { -p } else { p });
+                }
             }
             x if x == VK_LEFT.0 => {
                 if self.can_navigate_dock() {
@@ -84,8 +108,8 @@ impl PaletteWindow {
             x if x == VK_RIGHT.0 => {
                 if self.can_navigate_dock() {
                     self.step_dock_focus(1);
-                } else if !shift && self.input.caret_is_at_end() && !self.rows.is_empty() {
-                    self.open_row_context_menu(self.selected_idx);
+                } else if !shift && self.input.caret_is_at_end() && !self.results.is_empty() {
+                    self.open_row_context_menu(self.selected_idx, false);
                 } else {
                     self.dock_focused = None;
                     self.input.move_right(shift);
@@ -122,17 +146,32 @@ impl PaletteWindow {
                 let _ = unsafe { PostMessageW(Some(self.host_hwnd), wm::OPEN_SETTINGS, WPARAM(0), LPARAM(0)) };
                 true
             }
-            x if x == VK_M.0 => { self.open_model_switcher(); true }
-            x if x == VK_N.0 && is_ai => { self.start_fresh_ai_chat(); true }
-            x if x == VK_O.0 && is_ai => { self.pick_and_attach_images(); true }
-            x if x == VK_P.0 && is_cb => { self.toggle_pin_selected_clip(); true }
+            x if x == VK_M.0 => {
+                self.open_model_switcher();
+                true
+            }
+            x if x == VK_N.0 && is_ai => {
+                self.start_fresh_ai_chat();
+                true
+            }
+            x if x == VK_O.0 && is_ai => {
+                self.pick_and_attach_images();
+                true
+            }
+            x if x == VK_P.0 && is_cb => {
+                self.toggle_pin_selected_clip();
+                true
+            }
             x if x == VK_A.0 => {
                 self.input.select_all();
                 self.reset_caret_blink();
                 self.repaint();
                 true
             }
-            x if x == VK_C.0 => { self.handle_copy_shortcut(shift); true }
+            x if x == VK_C.0 => {
+                self.handle_copy_shortcut(shift);
+                true
+            }
             x if x == VK_X.0 => {
                 if let Some(sel) = self.input.selected_text().map(str::to_string) {
                     let _ = write_clipboard_text(&sel);
@@ -141,7 +180,10 @@ impl PaletteWindow {
                 }
                 true
             }
-            x if x == VK_V.0 => { self.handle_paste_shortcut(); true }
+            x if x == VK_V.0 => {
+                self.handle_paste_shortcut();
+                true
+            }
             x if x == VK_BACK.0 => {
                 if self.input.delete_word_backward() {
                     self.on_input_changed();
@@ -170,9 +212,9 @@ impl PaletteWindow {
         }
     }
 
-    fn handle_enter(&mut self, shift: bool) {
+    fn handle_enter(&mut self, shift: bool, ctrl: bool) {
         let is_ai = self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai);
-        if shift && is_ai {
+        if shift && !ctrl && is_ai {
             if self.input.insert_char('\n', true) {
                 self.on_input_changed();
             }
@@ -181,7 +223,7 @@ impl PaletteWindow {
         if let Some(dock_idx) = self.dock_focused {
             self.activate_dock_item(dock_idx);
         } else if !self.rows.is_empty() {
-            self.activate_row(self.selected_idx);
+            self.activate_row(self.selected_idx, ctrl && shift);
         } else if is_ai {
             self.dispatch_ai_prompt();
         }
@@ -239,14 +281,14 @@ impl PaletteWindow {
                 let p = self.viewport_capacity() as isize;
                 self.step_selection(if self.is_bottom_anchor() { -p } else { p });
             }
-            x if x == VK_RETURN.0 && !self.rows.is_empty() => self.activate_row(self.selected_idx),
-            x if x == VK_DELETE.0 && self.selected_idx < self.rows.len() => {
-                self.rows.remove(self.selected_idx);
-                self.clamp_selection_and_scroll();
-                self.recompute_layout_and_repaint(false);
+            x if x == VK_RETURN.0 && !self.rows.is_empty() => {
+                self.activate_row(self.selected_idx, false);
             }
-            x if x == VK_RIGHT.0 && !self.rows.is_empty() => {
-                self.open_row_context_menu(self.selected_idx);
+            x if x == VK_DELETE.0 && self.selected_idx < self.rows.len() => {
+                self.delete_selected_clip();
+            }
+            x if x == VK_RIGHT.0 && !self.results.is_empty() => {
+                self.open_row_context_menu(self.selected_idx, false);
             }
             _ => {}
         }
@@ -294,6 +336,23 @@ impl PaletteWindow {
                 self.dock_hovered = new_dock;
                 dirty = true;
             }
+            if target == HitTarget::ChatArea {
+                let hov_code = self.chat_hits.iter().find_map(|h| match h {
+                    ChatHitTarget::Markdown(MdHitTarget::CopyCode { copy_id, rect, .. })
+                        if rect.contains(dip_x, dip_y) =>
+                    {
+                        Some(*copy_id)
+                    }
+                    _ => None,
+                });
+                if self.ai_view_state.hovered_copy_code_id != hov_code {
+                    self.ai_view_state.hovered_copy_code_id = hov_code;
+                    dirty = true;
+                }
+            } else if self.ai_view_state.hovered_copy_code_id.is_some() {
+                self.ai_view_state.hovered_copy_code_id = None;
+                dirty = true;
+            }
         }
         if dirty {
             self.repaint();
@@ -325,9 +384,10 @@ impl PaletteWindow {
                 let abs = self.scroll_offset + vis_idx;
                 if abs < self.rows.len() {
                     self.selected_idx = abs;
-                    self.activate_row(abs);
+                    self.activate_row(abs, false);
                 }
             }
+            HitTarget::ChatArea => self.handle_chat_click(dip_x, dip_y),
             HitTarget::InputText => {
                 self.dock_focused = None;
                 let off = self.renderer.hit_test_input(
@@ -356,9 +416,9 @@ impl PaletteWindow {
     pub(super) fn handle_rbutton_up(&mut self, dip_x: f32, dip_y: f32) {
         if let HitTarget::Row(vis_idx) = self.layout.hit_test(dip_x, dip_y) {
             let abs = self.scroll_offset + vis_idx;
-            if abs < self.rows.len() {
+            if abs < self.results.len() {
                 self.selected_idx = abs;
-                self.open_row_context_menu(abs);
+                self.open_row_context_menu(abs, true);
             }
         }
     }
@@ -366,6 +426,12 @@ impl PaletteWindow {
     pub(super) fn handle_mouse_wheel(&mut self, delta: i16) {
         if let Some(pop) = self.popover.as_mut() {
             pop.move_selection(if delta > 0 { -1 } else { 1 });
+            self.repaint();
+            return;
+        }
+        if self.layout.chat_rect.is_some() {
+            let step = -(f32::from(delta) / 120.0) * 48.0;
+            self.ai_view_state.scroll_by(step);
             self.repaint();
             return;
         }
@@ -411,6 +477,11 @@ impl PaletteWindow {
             self.recompute_layout_and_repaint(false);
             return;
         }
+        if self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai) && self.ai.is_generating() {
+            self.ai.cancel_active();
+            self.repaint();
+            return;
+        }
         match self.input.peel_esc_layer() {
             EscLayerOutcome::ClearedSelection
             | EscLayerOutcome::ClearedQuote
@@ -446,9 +517,19 @@ impl PaletteWindow {
     }
 
     fn handle_paste_shortcut(&mut self) {
-        let allow_nl = self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai);
+        let is_ai = self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai);
+        if is_ai
+            && self.input.attached_images.len() < MAX_ATTACHED_IMAGES
+            && let Some(img) = read_clipboard_image_png()
+            && let Ok(staged) = self.ai.store.stage_attachment_bytes(&img.png_bytes, "png")
+            && self.input.attach_image(staged)
+        {
+            self.recompute_layout_and_repaint(false);
+            return;
+        }
+
         if let Some(txt) = read_clipboard_text(64 * 1024)
-            && self.input.insert_str(&txt, allow_nl)
+            && self.input.insert_str(&txt, is_ai)
         {
             self.on_input_changed();
         }
@@ -459,8 +540,12 @@ impl PaletteWindow {
         if remaining == 0 {
             return;
         }
+        self.suppress_deactivate = true;
+        let files = pick_image_files(Some(self.hwnd), remaining);
+        self.suppress_deactivate = false;
+
         let mut added = false;
-        for path in pick_image_files(Some(self.hwnd), remaining) {
+        for path in files {
             added |= self.input.attach_image(path);
         }
         if added {

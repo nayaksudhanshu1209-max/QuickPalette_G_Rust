@@ -371,7 +371,7 @@ fn format_fraction(num: &str, den: &str) -> String {
     let is_simple = |s: &str| {
         !s.is_empty()
             && s.chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, 'α'..='ω' | 'Α'..='Ω' | 'π' | 'θ'))
+                .all(|c| c.is_alphanumeric() || matches!(c, 'α'..='ω' | 'Α'..='Ω'))
     };
     if is_simple(n) && is_simple(d) {
         format!("{n}/{d}")

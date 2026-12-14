@@ -10,10 +10,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub use dpapi::{
-    atomic_write_bytes, atomic_write_string, dpapi_decrypt, dpapi_encrypt, exe_dir, portable_path,
-};
-pub use themes::{ResolvedTheme, Rgba, THEME_PRESETS, ThemePreset, find_preset};
+pub use dpapi::{atomic_write_string, dpapi_decrypt, dpapi_encrypt, portable_path};
+pub use themes::{ResolvedTheme, Rgba, THEME_PRESETS, find_preset};
 pub use types::*;
 
 pub const MAX_FRECENCY_ENTRIES: usize = 400;

@@ -4,7 +4,8 @@ use windows::Win32::Graphics::DirectWrite::{
 };
 
 use crate::config::{
-    AppConfig, CaretStyle, DockStyle, ListMode, ResolvedTheme, Rgba, SelectionStyle,
+    AppConfig, CaretStyle, DockStyle, IconMode, IconTint, ListMode, ResolvedTheme, Rgba,
+    SelectionStyle,
 };
 
 use super::input::InputState;
@@ -101,10 +102,7 @@ impl PaletteRenderer {
         };
         self.fill_rr(qrc, 6.0, theme.chip_bg);
         self.fill_rr(RectF::new(qrc.x + 1.0, qrc.y + 3.0, 2.5, qrc.h - 6.0), 1.2, theme.accent);
-        let single_line: String = quote
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ");
+        let single_line: String = quote.split_whitespace().collect::<Vec<_>>().join(" ");
         let label = format!("Replying to: {single_line}");
         let inner = RectF::new(qrc.x + 10.0, qrc.y, (qrc.w - 46.0).max(20.0), qrc.h);
         self.draw_text(&label, &self.sub_fmt, inner, theme.text_secondary);
@@ -122,10 +120,7 @@ impl PaletteRenderer {
         let mut x = irc.x;
         let max_x = irc.right();
         for path in &f.input.attached_images {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("image");
+            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
             let short = if name.chars().count() > 18 {
                 format!("{}…", name.chars().take(17).collect::<String>())
             } else {
@@ -318,7 +313,7 @@ impl PaletteRenderer {
         }
     }
 
-    /// Renders visible result rows, gliding selection pill, optional category tag, and scrollbar.
+    /// Renders visible result rows, icons/thumbnails, gliding selection pill, badge, and scrollbar.
     pub(super) fn draw_rows(
         &self,
         cfg: &AppConfig,
@@ -337,25 +332,60 @@ impl PaletteRenderer {
             self.draw_selection_bg(cfg.selection_style, theme, anim_rc);
         }
 
+        let show_icon = cfg.icons.mode != IconMode::Hidden;
+        let icon_sz = (cfg.icons.size as f32).clamp(14.0, 22.0);
+
         for (i, (row, rc)) in f.rows.iter().zip(f.layout.row_rects.iter()).enumerate() {
             if f.hovered_idx == Some(i) && f.selected_idx != i {
                 self.fill_rr(*rc, 8.0, theme.hover_bg);
             }
 
-            // Leading accent/pin glyph (upgraded to vector/Sobel icon renderer in Phase 3).
-            let glyph_col = if row.pinned || i == f.selected_idx {
-                theme.accent
+            let text_x = if show_icon {
+                let icon_rc = RectF::new(
+                    rc.x + 10.0,
+                    rc.y + (rc.h - icon_sz) * 0.5,
+                    icon_sz,
+                    icon_sz,
+                );
+                let icon_tint =
+                    if row.pinned || i == f.selected_idx || cfg.icons.tint == IconTint::Accent {
+                        theme.accent
+                    } else {
+                        theme.text_secondary
+                    };
+
+                let drew_thumb = row
+                    .thumb_path
+                    .as_deref()
+                    .is_some_and(|p| f.icons.draw_image_thumbnail(&self.rt, p, icon_rc, 1.0));
+
+                if !drew_thumb {
+                    if let (Some(hint), Some(brush)) = (&row.icon, self.brush(icon_tint)) {
+                        f.icons.draw_icon(
+                            &self.rt,
+                            &self.d2d_factory,
+                            &brush,
+                            hint,
+                            &row.title,
+                            &row.subtitle,
+                            icon_tint,
+                            icon_rc,
+                        );
+                    } else {
+                        let dot_sz = if row.pinned { 9.0 } else { 7.5 };
+                        let dot_rc = RectF::new(
+                            rc.x + 12.0,
+                            rc.y + (rc.h - dot_sz) * 0.5,
+                            dot_sz,
+                            dot_sz,
+                        );
+                        self.fill_rr(dot_rc, dot_sz * 0.5, icon_tint);
+                    }
+                }
+                rc.x + 10.0 + icon_sz + 10.0
             } else {
-                theme.text_muted
+                rc.x + 12.0
             };
-            let glyph_size = if row.pinned { 9.0 } else { 7.5 };
-            let glyph_rc = RectF::new(
-                rc.x + 12.0,
-                rc.y + (rc.h - glyph_size) * 0.5,
-                glyph_size,
-                glyph_size,
-            );
-            self.fill_rr(glyph_rc, glyph_size * 0.5, glyph_col);
 
             let badge_text = if !row.badge.is_empty() {
                 row.badge.as_str()
@@ -365,9 +395,8 @@ impl PaletteRenderer {
                 ""
             };
 
-            let text_x = rc.x + 32.0;
             let badge_w = if badge_text.is_empty() { 0.0 } else { 98.0 };
-            let text_w = (rc.w - 44.0 - badge_w).max(60.0);
+            let text_w = (rc.right() - text_x - badge_w - 14.0).max(60.0);
 
             if row.subtitle.is_empty() {
                 let tr = RectF::new(text_x, rc.y, text_w, rc.h);
@@ -385,7 +414,6 @@ impl PaletteRenderer {
             }
         }
 
-        // Thin proportional scrollbar thumb when list exceeds viewport (`cb` & `?` Recent Chats).
         let vis = f.rows.len();
         if f.total_rows > vis && vis > 0 {
             let track_h = (f.layout.rows_rect.h - 12.0).max(20.0);
@@ -483,8 +511,8 @@ impl PaletteRenderer {
 
 fn placeholder_for(input: &InputState) -> &'static str {
     match &input.active_chip {
-        Some(c) if c.is_ai() => "Ask anything… (Ctrl+M model, Ctrl+O image)",
-        Some(c) if c.is_no_focus_cb() => "Clipboard history — ↑↓ Enter paste, Ctrl+P pin",
+        Some(c) if c.is_ai() => "Ask anything… (Ctrl+M model, Ctrl+N new, Ctrl+O image)",
+        Some(c) if c.is_no_focus_cb() => "Clipboard history — ↑↓ Enter paste, Ctrl+P pin, Del remove",
         Some(c) if c.is_rename() => "Type new filename and press Enter…",
         Some(c) => match c.canonical_trigger() {
             "app" => "Filter installed apps…",

@@ -22,8 +22,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{PCWSTR, w};
 
+use crate::ai::AiRuntime;
 use crate::config::{AppConfig, SearchBoxPosition};
 use crate::hooks::{HookManager, wm};
+use crate::icons::IconEngine;
+use crate::plugins::PluginRegistry;
+use crate::plugins::clipboard::ClipboardPlugin;
+use crate::plugins::types::SearchResult;
+use crate::ui::markdown::{AiChatViewState, ChatHitTarget};
+use crate::win_utils::shell_ops::has_active_editable_caret;
 use crate::win_utils::{
     MonitorWorkArea, capture_foreground_window, compute_palette_rect, force_foreground_window,
     restore_foreground_window, work_area_for_window,
@@ -43,10 +50,15 @@ pub struct PaletteWindow {
     pub(super) hwnd: HWND,
     pub(super) host_hwnd: HWND,
     pub(super) config: Arc<RwLock<AppConfig>>,
+    pub(super) plugins: Arc<PluginRegistry>,
+    pub(super) clipboard: Arc<ClipboardPlugin>,
+    pub(super) icons: Arc<IconEngine>,
+    pub(super) ai: Arc<AiRuntime>,
     pub(super) renderer: PaletteRenderer,
     pub(super) input: InputState,
     pub(super) layout: PaletteLayout,
     pub(super) animator: PaletteAnimator,
+    pub(super) results: Vec<SearchResult>,
     pub(super) rows: Vec<PaletteRowView>,
     pub(super) selected_idx: usize,
     pub(super) scroll_offset: usize,
@@ -54,13 +66,17 @@ pub struct PaletteWindow {
     pub(super) dock_focused: Option<usize>,
     pub(super) dock_hovered: Option<usize>,
     pub(super) popover: Option<PopoverState>,
+    pub(super) ai_view_state: AiChatViewState,
+    pub(super) chat_hits: Vec<ChatHitTarget>,
     pub(super) visible: bool,
     pub(super) no_focus_cb: bool,
+    pub(super) suppress_deactivate: bool,
     pub(super) dragging_input: bool,
+    pub(super) has_editable_caret: bool,
     pub(super) status_notice: Option<String>,
     pub(super) ai_chat_drafts: HashMap<String, (String, Option<String>)>,
-    prev_fg_hwnd: Option<HWND>,
-    work_area: MonitorWorkArea,
+    pub(super) prev_fg_hwnd: Option<HWND>,
+    pub(super) work_area: MonitorWorkArea,
     caret_visible: bool,
     anim_timer_on: bool,
     caret_timer_on: bool,
@@ -72,6 +88,10 @@ impl PaletteWindow {
         hinstance: HINSTANCE,
         host_hwnd: HWND,
         config: Arc<RwLock<AppConfig>>,
+        plugins: Arc<PluginRegistry>,
+        clipboard: Arc<ClipboardPlugin>,
+        icons: Arc<IconEngine>,
+        ai: Arc<AiRuntime>,
     ) -> Result<Box<Self>, String> {
         register_palette_class(hinstance)?;
         let renderer = PaletteRenderer::new(&config.read())?;
@@ -85,25 +105,52 @@ impl PaletteWindow {
         .map_err(|e| format!("CreateWindowExW failed for PaletteWindow: {e}"))?;
 
         let mut boxed = Box::new(Self {
-            hwnd, host_hwnd, config, renderer,
+            hwnd,
+            host_hwnd,
+            config,
+            plugins,
+            clipboard,
+            icons,
+            ai,
+            renderer,
             input: InputState::new(),
             layout: PaletteLayout::default(),
             animator: PaletteAnimator::default(),
+            results: Vec::new(),
             rows: Vec::new(),
-            selected_idx: 0, scroll_offset: 0,
-            hovered_vis_idx: None, dock_focused: None, dock_hovered: None,
-            popover: None, visible: false, no_focus_cb: false, dragging_input: false,
-            status_notice: None, ai_chat_drafts: HashMap::new(),
-            prev_fg_hwnd: None, work_area: work_area_for_window(None),
-            caret_visible: true, anim_timer_on: false, caret_timer_on: false, last_ai_hide: None,
+            selected_idx: 0,
+            scroll_offset: 0,
+            hovered_vis_idx: None,
+            dock_focused: None,
+            dock_hovered: None,
+            popover: None,
+            ai_view_state: AiChatViewState::new(),
+            chat_hits: Vec::new(),
+            visible: false,
+            no_focus_cb: false,
+            suppress_deactivate: false,
+            dragging_input: false,
+            has_editable_caret: false,
+            status_notice: None,
+            ai_chat_drafts: HashMap::new(),
+            prev_fg_hwnd: None,
+            work_area: work_area_for_window(None),
+            caret_visible: true,
+            anim_timer_on: false,
+            caret_timer_on: false,
+            last_ai_hide: None,
         });
 
         let ptr = (&mut *boxed as *mut PaletteWindow) as isize;
-        unsafe { let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr); }
+        unsafe {
+            let _ = SetWindowLongPtrW(hwnd, GWLP_USERDATA, ptr);
+        }
         Ok(boxed)
     }
 
-    pub fn hwnd(&self) -> HWND { self.hwnd }
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
 
     pub fn toggle(&mut self) {
         if self.visible {
@@ -125,7 +172,6 @@ impl PaletteWindow {
         self.show_internal();
     }
 
-    /// Reopens `?` AI chat live if hidden within 60 seconds; otherwise stashes draft and opens root.
     fn show_with_resume_check(&mut self) {
         let within_60s = self
             .last_ai_hide
@@ -146,6 +192,9 @@ impl PaletteWindow {
 
     fn show_internal(&mut self) {
         self.prev_fg_hwnd = capture_foreground_window().filter(|&h| h != self.hwnd);
+        self.has_editable_caret = self
+            .prev_fg_hwnd
+            .is_some_and(has_active_editable_caret);
         self.work_area = work_area_for_window(self.prev_fg_hwnd);
         self.visible = true;
         self.caret_visible = true;
@@ -183,12 +232,16 @@ impl PaletteWindow {
         self.stop_anim_timer();
         self.stop_caret_timer();
         self.exit_no_focus_cb_if_needed();
-        unsafe { let _ = ShowWindow(self.hwnd, SW_HIDE); }
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
 
         if reset_immediately {
             self.last_ai_hide = None;
             self.input.reset_all();
+            self.results.clear();
             self.rows.clear();
+            self.chat_hits.clear();
             self.selected_idx = 0;
             self.scroll_offset = 0;
         }
@@ -198,14 +251,32 @@ impl PaletteWindow {
         let cfg = self.config.read().clone();
         self.renderer.sync_fonts(&cfg);
         if self.visible {
+            self.refresh_rows();
             self.recompute_layout_and_repaint(false);
         }
     }
 
     pub fn on_clipboard_update(&mut self) {
-        if self.visible && self.no_focus_cb {
+        if self.visible && (self.no_focus_cb || (self.input.active_chip.is_none() && self.input.is_empty())) {
             self.refresh_rows();
             self.recompute_layout_and_repaint(false);
+        }
+    }
+
+    pub fn on_ai_updated(&mut self) {
+        if self.visible && self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai) {
+            self.recompute_layout_and_repaint(false);
+        }
+    }
+
+    pub fn on_icon_ready(&mut self) {
+        if self.visible {
+            if self.input.active_chip.as_ref().is_none_or(|c| !c.is_ai()) {
+                self.refresh_rows();
+                self.recompute_layout_and_repaint(false);
+            } else {
+                self.repaint();
+            }
         }
     }
 
@@ -226,6 +297,9 @@ impl PaletteWindow {
             self.enter_no_focus_cb();
         } else {
             self.exit_no_focus_cb_if_needed();
+        }
+        if chip.is_ai() {
+            self.ai_view_state.scroll_to_bottom();
         }
         self.on_input_changed();
     }
@@ -269,17 +343,39 @@ impl PaletteWindow {
         }
     }
 
+    pub(super) fn should_show_ai_chat_view(&self) -> bool {
+        self.input.active_chip.as_ref().is_some_and(ModeChip::is_ai)
+            && (self.ai.active_session().is_some() || self.ai.is_generating())
+    }
+
     pub(super) fn recompute_layout_and_repaint(&mut self, is_opening: bool) {
         let cfg = self.config.read().clone();
         let max_dip_w = ((self.work_area.width - 16) as f32 / self.work_area.scale).max(320.0);
+        let max_dip_h = ((self.work_area.height - 32) as f32 / self.work_area.scale).max(240.0);
         let width_dip = (cfg.win_width as f32).min(max_dip_w);
         let pill_text = self.active_status_pill(&cfg);
-        let input_h = self.renderer.measure_input_height(&self.input.text, (width_dip - 160.0).max(160.0));
+        let input_h = self
+            .renderer
+            .measure_input_height(&self.input.text, (width_dip - 160.0).max(160.0));
         let vis_count = self.visible_rows_slice().len();
 
+        let chat_viewport_h = if self.should_show_ai_chat_view() {
+            let pct = (cfg.ai.max_height_percent.clamp(35, 80) as f32) / 100.0;
+            (max_dip_h * pct - 90.0).clamp(220.0, 520.0)
+        } else {
+            0.0
+        };
+
         self.layout = PaletteLayout::compute(
-            &cfg, &self.input, width_dip, input_h, vis_count,
-            pill_text.is_some(), pill_text.as_deref(), self.popover.as_ref(),
+            &cfg,
+            &self.input,
+            width_dip,
+            input_h,
+            vis_count,
+            chat_viewport_h,
+            pill_text.is_some(),
+            pill_text.as_deref(),
+            self.popover.as_ref(),
         );
 
         let vis_sel = self.selected_idx.saturating_sub(self.scroll_offset);
@@ -311,9 +407,19 @@ impl PaletteWindow {
         let px_w = (self.layout.width_dip * self.work_area.scale).ceil() as i32;
         let px_h = (render_h * self.work_area.scale).ceil() as i32;
         let rect = compute_palette_rect(
-            &self.work_area, px_w, px_h, cfg.y_offset_percent,
+            &self.work_area,
+            px_w,
+            px_h,
+            cfg.y_offset_percent,
             cfg.search_box_position == SearchBoxPosition::Bottom,
         );
+
+        let ai_session = self
+            .layout
+            .chat_rect
+            .and_then(|_| self.ai.active_session());
+        let ai_banner = self.layout.chat_rect.and_then(|_| self.ai.status_banner());
+        let ai_generating = self.ai.is_generating();
 
         let cap = cfg.max_results.clamp(3, 15) as usize;
         let vis_rows: &[PaletteRowView] = if self.rows.is_empty() {
@@ -325,16 +431,35 @@ impl PaletteWindow {
         };
         let vis_sel = self.selected_idx.saturating_sub(self.scroll_offset);
         let frame = RenderFrame {
-            screen_left: rect.left, screen_top: rect.top,
-            render_height_dip: render_h, dpi_scale: self.work_area.scale,
-            alpha_mult: self.animator.alpha, layout: &self.layout, rows: vis_rows,
-            selected_idx: vis_sel, hovered_idx: self.hovered_vis_idx,
-            dock_focused: self.dock_focused, dock_hovered: self.dock_hovered,
-            selection_y_anim: self.animator.selection_y, scroll_offset: self.scroll_offset,
-            total_rows: self.rows.len(), caret_visible: self.caret_visible && !self.no_focus_cb,
-            input: &self.input, status_pill: pill.as_deref(), popover: self.popover.as_ref(),
+            screen_left: rect.left,
+            screen_top: rect.top,
+            render_height_dip: render_h,
+            dpi_scale: self.work_area.scale,
+            alpha_mult: self.animator.alpha,
+            layout: &self.layout,
+            rows: vis_rows,
+            icons: &self.icons,
+            ai_session: ai_session.as_ref(),
+            ai_status_banner: ai_banner.as_deref(),
+            ai_generating,
+            selected_idx: vis_sel,
+            hovered_idx: self.hovered_vis_idx,
+            dock_focused: self.dock_focused,
+            dock_hovered: self.dock_hovered,
+            selection_y_anim: self.animator.selection_y,
+            scroll_offset: self.scroll_offset,
+            total_rows: self.rows.len(),
+            caret_visible: self.caret_visible && !self.no_focus_cb,
+            input: &self.input,
+            status_pill: pill.as_deref(),
+            popover: self.popover.as_ref(),
         };
-        let _ = self.renderer.render_and_present(self.hwnd, &cfg, &theme, &frame);
+        if let Ok(hits) =
+            self.renderer
+                .render_and_present(self.hwnd, &cfg, &theme, &frame, &mut self.ai_view_state)
+        {
+            self.chat_hits = hits;
+        }
     }
 
     fn enter_no_focus_cb(&mut self) {
@@ -386,7 +511,9 @@ impl PaletteWindow {
 
     fn start_anim_timer(&mut self) {
         if !self.anim_timer_on {
-            unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_ANIM, 16, None); }
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_ANIM, 16, None);
+            }
             self.anim_timer_on = true;
         }
     }
@@ -400,7 +527,9 @@ impl PaletteWindow {
 
     fn start_caret_timer(&mut self) {
         if !self.caret_timer_on {
-            unsafe { let _ = SetTimer(Some(self.hwnd), TIMER_CARET, 530, None); }
+            unsafe {
+                let _ = SetTimer(Some(self.hwnd), TIMER_CARET, 530, None);
+            }
             self.caret_timer_on = true;
         }
     }
@@ -423,7 +552,10 @@ impl PaletteWindow {
     fn on_timer(&mut self, id: usize) {
         match id {
             TIMER_ANIM => {
-                let (smooth, speed) = { let c = self.config.read(); (c.smooth_animations, c.animation_speed) };
+                let (smooth, speed) = {
+                    let c = self.config.read();
+                    (c.smooth_animations, c.animation_speed)
+                };
                 let moving = self.animator.tick(smooth, speed);
                 self.repaint();
                 if !moving {
@@ -463,12 +595,19 @@ unsafe extern "system" fn palette_wnd_proc(
     if !ptr.is_null() {
         let win = unsafe { &mut *ptr };
         let to_dip = |lp: LPARAM, scale: f32| -> (f32, f32) {
-            (((lp.0 & 0xFFFF) as i16 as f32) / scale, (((lp.0 >> 16) & 0xFFFF) as i16 as f32) / scale)
+            (
+                ((lp.0 & 0xFFFF) as i16 as f32) / scale,
+                (((lp.0 >> 16) & 0xFFFF) as i16 as f32) / scale,
+            )
         };
 
         match msg {
             WM_ACTIVATE => {
-                if (wparam.0 & 0xFFFF) == 0 && win.visible && !win.no_focus_cb {
+                if (wparam.0 & 0xFFFF) == 0
+                    && win.visible
+                    && !win.no_focus_cb
+                    && !win.suppress_deactivate
+                {
                     if win.input.active_chip.as_ref().is_some_and(ModeChip::is_ai) {
                         win.last_ai_hide = Some(Instant::now());
                     }
@@ -476,20 +615,55 @@ unsafe extern "system" fn palette_wnd_proc(
                 }
                 return LRESULT(0);
             }
-            WM_KEYDOWN | WM_SYSKEYDOWN => { win.handle_key_down(wparam.0 as u32); return LRESULT(0); }
-            WM_CHAR => {
-                if let Some(ch) = char::from_u32(wparam.0 as u32) { win.handle_char(ch); }
+            WM_KEYDOWN | WM_SYSKEYDOWN => {
+                win.handle_key_down(wparam.0 as u32);
                 return LRESULT(0);
             }
-            WM_MOUSEMOVE => { let (x, y) = to_dip(lparam, win.work_area.scale); win.handle_mouse_move(x, y); return LRESULT(0); }
-            WM_LBUTTONDOWN => { let (x, y) = to_dip(lparam, win.work_area.scale); win.handle_lbutton_down(x, y); return LRESULT(0); }
-            WM_LBUTTONUP => { win.handle_lbutton_up(); return LRESULT(0); }
-            WM_RBUTTONUP => { let (x, y) = to_dip(lparam, win.work_area.scale); win.handle_rbutton_up(x, y); return LRESULT(0); }
-            WM_MOUSEWHEEL => { win.handle_mouse_wheel(((wparam.0 >> 16) & 0xFFFF) as i16); return LRESULT(0); }
-            WM_TIMER => { win.on_timer(wparam.0); return LRESULT(0); }
-            wm::NOFOCUS_KEY => { win.handle_no_focus_key(wparam.0 as u32, lparam.0 as usize); return LRESULT(0); }
-            wm::NOFOCUS_DISMISS => { win.hide(true); return LRESULT(0); }
-            wm::NOFOCUS_WHEEL => { win.handle_mouse_wheel((wparam.0 & 0xFFFF) as i16); return LRESULT(0); }
+            WM_CHAR => {
+                if let Some(ch) = char::from_u32(wparam.0 as u32) {
+                    win.handle_char(ch);
+                }
+                return LRESULT(0);
+            }
+            WM_MOUSEMOVE => {
+                let (x, y) = to_dip(lparam, win.work_area.scale);
+                win.handle_mouse_move(x, y);
+                return LRESULT(0);
+            }
+            WM_LBUTTONDOWN => {
+                let (x, y) = to_dip(lparam, win.work_area.scale);
+                win.handle_lbutton_down(x, y);
+                return LRESULT(0);
+            }
+            WM_LBUTTONUP => {
+                win.handle_lbutton_up();
+                return LRESULT(0);
+            }
+            WM_RBUTTONUP => {
+                let (x, y) = to_dip(lparam, win.work_area.scale);
+                win.handle_rbutton_up(x, y);
+                return LRESULT(0);
+            }
+            WM_MOUSEWHEEL => {
+                win.handle_mouse_wheel(((wparam.0 >> 16) & 0xFFFF) as i16);
+                return LRESULT(0);
+            }
+            WM_TIMER => {
+                win.on_timer(wparam.0);
+                return LRESULT(0);
+            }
+            wm::NOFOCUS_KEY => {
+                win.handle_no_focus_key(wparam.0 as u32, lparam.0 as usize);
+                return LRESULT(0);
+            }
+            wm::NOFOCUS_DISMISS => {
+                win.hide(true);
+                return LRESULT(0);
+            }
+            wm::NOFOCUS_WHEEL => {
+                win.handle_mouse_wheel((wparam.0 & 0xFFFF) as i16);
+                return LRESULT(0);
+            }
             _ => {}
         }
     }

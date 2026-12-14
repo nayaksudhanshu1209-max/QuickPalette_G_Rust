@@ -1,9 +1,11 @@
+use std::path::PathBuf;
 use std::time::Instant;
 
 use windows::Win32::Graphics::Direct2D::Common::D2D_RECT_F;
 use windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT;
 
-use crate::config::{AppConfig, DockPosition, DockStyle, SearchBoxPosition};
+use crate::config::{AppConfig, ChatInputPosition, DockPosition, DockStyle, SearchBoxPosition};
+use crate::plugins::types::IconHint;
 
 use super::input::InputState;
 
@@ -60,6 +62,8 @@ pub struct PaletteRowView {
     pub badge: String,
     pub category: Option<String>,
     pub pinned: bool,
+    pub icon: Option<IconHint>,
+    pub thumb_path: Option<PathBuf>,
 }
 
 /// Single selectable action inside an opaque popover (Context Menu or `Ctrl+M` Model Switcher).
@@ -112,6 +116,7 @@ pub enum HitTarget {
     StatusPill,
     DockItem(usize),
     Row(usize),
+    ChatArea,
     PopoverItem(usize),
     PopoverScrim,
 }
@@ -130,6 +135,7 @@ pub struct PaletteLayout {
     pub text_rect: RectF,
     pub dock_rect: Option<RectF>,
     pub dock_rects: Vec<RectF>,
+    pub chat_rect: Option<RectF>,
     pub rows_rect: RectF,
     /// Visual row rects aligned 1-to-1 with `visible_rows` slice indices (`0` = #1 match).
     /// When `bottom_anchor == true`, index `0` sits directly above the search box.
@@ -140,13 +146,16 @@ pub struct PaletteLayout {
 
 impl PaletteLayout {
     /// Computes deterministic DIP geometry for `Top` or `Bottom` search box placement,
-    /// multi-line input height, optional quote/image bars, Quick-Dock, rows, and popover.
+    /// multi-line input height, optional quote/image bars, Quick-Dock, AI chat viewport,
+    /// result rows, and popover.
+    #[allow(clippy::too_many_arguments)]
     pub fn compute(
         cfg: &AppConfig,
         input: &InputState,
         width_dip: f32,
         input_text_h: f32,
         visible_row_count: usize,
+        chat_viewport_h: f32,
         has_status_pill: bool,
         status_pill_text: Option<&str>,
         popover: Option<&PopoverState>,
@@ -160,42 +169,61 @@ impl PaletteLayout {
         let extra_chrome = quote_h + images_h;
         let input_box_h = (input_text_h.max(24.0) + 26.0 + extra_chrome).clamp(50.0, 180.0);
 
-        let show_dock = cfg.quick_dock.enabled
+        let show_chat = chat_viewport_h > 1.0;
+        let show_dock = !show_chat
+            && cfg.quick_dock.enabled
             && !cfg.quick_dock.items.is_empty()
             && input.active_chip.is_none()
             && input.is_empty();
         let dock_h = if show_dock { 36.0 } else { 0.0 };
 
+        let eff_rows = if show_chat { 0 } else { visible_row_count };
         let row_h = cfg.row_height as f32;
-        let rows_pad_v = if visible_row_count > 0 { 8.0 } else { 0.0 };
-        let rows_h = if visible_row_count > 0 {
-            (visible_row_count as f32) * row_h + rows_pad_v * 2.0
+        let rows_pad_v = if eff_rows > 0 { 8.0 } else { 0.0 };
+        let rows_h = if eff_rows > 0 {
+            (eff_rows as f32) * row_h + rows_pad_v * 2.0
         } else {
             0.0
         };
 
-        let mut total_h = input_box_h + dock_h + rows_h;
+        let mut total_h = if show_chat {
+            input_box_h + chat_viewport_h
+        } else {
+            input_box_h + dock_h + rows_h
+        };
         if let Some(pop) = popover {
             let min_pop_h = 68.0 + (pop.items.len().min(10) as f32) * 32.0;
             total_h = total_h.max(min_pop_h);
         }
 
-        // Order vertical bands depending on `Top` vs `Bottom` search box placement.
-        let (rows_y, input_y, dock_y) = if bottom_anchor {
+        // Order vertical bands depending on AI chat mode or Top vs Bottom placement.
+        let (rows_y, input_y, dock_y, chat_rect) = if show_chat {
+            let (in_y, ch_y) = if cfg.ai.chat_input_position == ChatInputPosition::Bottom {
+                (chat_viewport_h, 0.0)
+            } else {
+                (0.0, input_box_h)
+            };
+            (
+                0.0,
+                in_y,
+                None,
+                Some(RectF::new(0.0, ch_y, width_dip, chat_viewport_h)),
+            )
+        } else if bottom_anchor {
             let r_y = 0.0;
             if show_dock && cfg.quick_dock.position == DockPosition::Above {
-                (r_y, rows_h + dock_h, Some(rows_h))
+                (r_y, rows_h + dock_h, Some(rows_h), None)
             } else if show_dock {
-                (r_y, rows_h, Some(rows_h + input_box_h))
+                (r_y, rows_h, Some(rows_h + input_box_h), None)
             } else {
-                (r_y, rows_h, None)
+                (r_y, rows_h, None, None)
             }
         } else if show_dock && cfg.quick_dock.position == DockPosition::Above {
-            (dock_h + input_box_h, dock_h, Some(0.0))
+            (dock_h + input_box_h, dock_h, Some(0.0), None)
         } else if show_dock {
-            (input_box_h + dock_h, 0.0, Some(input_box_h))
+            (input_box_h + dock_h, 0.0, Some(input_box_h), None)
         } else {
-            (input_box_h, 0.0, None)
+            (input_box_h, 0.0, None, None)
         };
 
         let input_rect = RectF::new(0.0, input_y, width_dip, input_box_h);
@@ -250,16 +278,21 @@ impl PaletteLayout {
         };
 
         let rows_rect = RectF::new(0.0, rows_y, width_dip, rows_h);
-        let mut row_rects = Vec::with_capacity(visible_row_count);
-        for i in 0..visible_row_count {
+        let mut row_rects = Vec::with_capacity(eff_rows);
+        for i in 0..eff_rows {
             // In Bottom placement, flip visual row order so #1 sits directly above the search box.
             let visual_slot = if bottom_anchor {
-                visible_row_count - 1 - i
+                eff_rows - 1 - i
             } else {
                 i
             };
             let ry = rows_y + rows_pad_v + (visual_slot as f32) * row_h;
-            row_rects.push(RectF::new(8.0, ry + 1.0, (width_dip - 16.0).max(80.0), (row_h - 2.0).max(24.0)));
+            row_rects.push(RectF::new(
+                8.0,
+                ry + 1.0,
+                (width_dip - 16.0).max(80.0),
+                (row_h - 2.0).max(24.0),
+            ));
         }
 
         let (popover_rect, popover_item_rects) = compute_popover_rects(popover, width_dip, total_h);
@@ -276,6 +309,7 @@ impl PaletteLayout {
             text_rect,
             dock_rect,
             dock_rects,
+            chat_rect,
             rows_rect,
             row_rects,
             popover_rect,
@@ -311,6 +345,11 @@ impl PaletteLayout {
             if rc.contains(px, py) {
                 return HitTarget::DockItem(idx);
             }
+        }
+        if let Some(rc) = self.chat_rect
+            && rc.contains(px, py)
+        {
+            return HitTarget::ChatArea;
         }
         for (idx, rc) in self.row_rects.iter().enumerate() {
             if rc.contains(px, py) {
