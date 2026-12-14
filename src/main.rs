@@ -46,6 +46,7 @@ use crate::hooks::{HookManager, wm};
 use crate::icons::IconEngine;
 use crate::plugins::PluginRegistry;
 use crate::plugins::clipboard::ClipboardPlugin;
+use crate::plugins::types::Plugin;
 use crate::ui::palette::PaletteWindow;
 use crate::ui::settings::SettingsWindow;
 use crate::win_utils::{OleGuard, to_wide_null};

@@ -12,10 +12,10 @@ use windows::Win32::Graphics::Direct2D::{
 };
 
 macro_rules! d2d_pt {
-    ($x:expr,$y:expr) => {{
+    ($x:expr, $y:expr) => {{
         let mut p = D2D1_ELLIPSE::default().point;
-        p.X = \$x;
-        p.Y = \$y;
+        p.x = $x;
+        p.y = $y;
         p
     }};
 }

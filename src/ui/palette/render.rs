@@ -311,11 +311,11 @@ impl PaletteRenderer {
     pub(super) fn draw_line(&self, x0: f32, y0: f32, x1: f32, y1: f32, color: Rgba, width: f32) {
         if let Some(b) = self.brush(color) {
             let mut p0 = D2D1_ELLIPSE::default().point;
-            p0.X = x0;
-            p0.Y = y0;
+            p0.x = x0;
+            p0.y = y0;
             let mut p1 = D2D1_ELLIPSE::default().point;
-            p1.X = x1;
-            p1.Y = y1;
+            p1.x = x1;
+            p1.y = y1;
             unsafe {
                 self.rt.DrawLine(p0, p1, &b, width, None);
             }

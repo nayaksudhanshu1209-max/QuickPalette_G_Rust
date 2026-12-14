@@ -1,5 +1,5 @@
 use windows::Win32::Graphics::Direct2D::Common::{
-    D2D_POINT_2F, D2D_RECT_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
+    D2D_RECT_F, D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_BEGIN_HOLLOW,
     D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
 };
 use windows::Win32::Graphics::Direct2D::{
@@ -216,8 +216,8 @@ impl<'a> ViewBoxCanvas<'a> {
 
     pub(super) fn stroke_ellipse(&self, cx: f32, cy: f32, rx: f32, ry: f32) {
         let mut pt = D2D1_ELLIPSE::default().point;
-        pt.X = self.ox + cx * self.scale;
-        pt.Y = self.oy + cy * self.scale;
+        pt.x = self.ox + cx * self.scale;
+        pt.y = self.oy + cy * self.scale;
         let el = D2D1_ELLIPSE {
             point: pt,
             radiusX: rx * self.scale,
@@ -228,8 +228,8 @@ impl<'a> ViewBoxCanvas<'a> {
 
     pub(super) fn fill_circle(&self, cx: f32, cy: f32, r: f32) {
         let mut pt = D2D1_ELLIPSE::default().point;
-        pt.X = self.ox + cx * self.scale;
-        pt.Y = self.oy + cy * self.scale;
+        pt.x = self.ox + cx * self.scale;
+        pt.y = self.oy + cy * self.scale;
         let el = D2D1_ELLIPSE {
             point: pt,
             radiusX: r * self.scale,
@@ -249,8 +249,8 @@ impl<'a> ViewBoxCanvas<'a> {
             return;
         };
         let mut first = D2D1_ELLIPSE::default().point;
-        first.X = self.ox + pts[0].0 * self.scale;
-        first.Y = self.oy + pts[0].1 * self.scale;
+        first.x = self.ox + pts[0].0 * self.scale;
+        first.y = self.oy + pts[0].1 * self.scale;
         unsafe {
             sink.BeginFigure(
                 first,
@@ -258,8 +258,8 @@ impl<'a> ViewBoxCanvas<'a> {
             );
             for &(x, y) in &pts[1..] {
                 let mut p = D2D1_ELLIPSE::default().point;
-                p.X = self.ox + x * self.scale;
-                p.Y = self.oy + y * self.scale;
+                p.x = self.ox + x * self.scale;
+                p.y = self.oy + y * self.scale;
                 sink.AddLine(p);
             }
             sink.EndFigure(if closed { D2D1_FIGURE_END_CLOSED } else { D2D1_FIGURE_END_OPEN });

@@ -1,7 +1,6 @@
 pub mod renderer;
 pub mod state;
 
-use std::ffi::c_void;
 use std::sync::Arc;
 
 use parking_lot::RwLock;
@@ -321,7 +320,7 @@ impl SettingsWindow {
                 self.invalidate();
             }
             v if v == VK_V.0 && ctrl => {
-                if let Some(text) = read_clipboard_text() {
+                if let Some(text) = read_clipboard_text(64 * 1024) {
                     self.state.paste_into_focused(&text);
                     self.invalidate();
                 }
@@ -351,7 +350,7 @@ impl SettingsWindow {
                 self.caret_visible = true;
             }
             SettingsHit::ToggleStartWithWindows => {
-                self.state.draft.start_with_windows = !self.state.draft.start_with_windows;
+                self.state.draft.run_at_startup = !self.state.draft.run_at_startup;
                 self.state.dirty = true;
             }
             SettingsHit::ToggleListMode => {
@@ -362,7 +361,7 @@ impl SettingsWindow {
                 self.state.dirty = true;
             }
             SettingsHit::ToggleAutoFailover => {
-                self.state.draft.ai.auto_failover = !self.state.draft.ai.auto_failover;
+                self.state.draft.ai.auto_fallback = !self.state.draft.ai.auto_fallback;
                 self.state.dirty = true;
             }
             SettingsHit::ToggleCmdAdmin => {
@@ -374,7 +373,7 @@ impl SettingsWindow {
                 self.state.hotkey_capture.preview.clear();
             }
             SettingsHit::AdjustMaxResults(delta) => {
-                let next = (i32::from(self.state.draft.max_results) + delta).clamp(3, 15) as u8;
+                let next = ((self.state.draft.max_results as i32) + delta).clamp(3, 15) as u32;
                 self.state.draft.max_results = next;
                 self.state.dirty = true;
             }
@@ -393,13 +392,14 @@ impl SettingsWindow {
             },
             SettingsHit::RemoveFolder(idx) => self.state.remove_indexed_folder(idx),
             SettingsHit::SelectTheme(name) => {
-                self.state.draft.theme = name;
+                self.state.draft.apply_theme_preset(&name);
                 self.state.dirty = true;
             }
             SettingsHit::AdjustOpacity(delta_pct) => {
-                let cur = (self.state.draft.opacity * 100.0).round() as i32;
-                let next = (cur + delta_pct).clamp(60, 100) as f32 / 100.0;
-                self.state.draft.opacity = next;
+                let cur = ((f32::from(self.state.draft.opacity) / 255.0) * 100.0).round() as i32;
+                let next = (cur + delta_pct).clamp(50, 100);
+                self.state.draft.opacity =
+                    ((next as f32 / 100.0) * 255.0).round().clamp(120.0, 255.0) as u8;
                 self.state.dirty = true;
             }
             SettingsHit::ApplyProviderPreset(idx) => {
@@ -425,9 +425,9 @@ impl SettingsWindow {
                         .insert(id.clone(), TestConnStatus::Running);
                     self.ai.engine.spawn_test_connection(
                         p.id,
-                        p.endpoint_url,
-                        p.model_name,
-                        p.api_key_dpapi,
+                        p.server_endpoint,
+                        p.model_request_name,
+                        p.api_key_enc.unwrap_or_default(),
                         true,
                     );
                 }
@@ -442,7 +442,7 @@ impl SettingsWindow {
                 Ok(()) => self.state.set_toast("Custom command saved", false),
                 Err(e) => self.state.set_toast(e, true),
             },
-            SettingsHit::DeleteCommand(idx) => self.state.delete_command(idx),
+            SettingsHit::DeleteCommand(idx) => self.state.delete_command(&idx),
             SettingsHit::SelectSobelPreset(preset) => {
                 self.state.icon_studio.selected_preset = preset;
                 self.icons.set_preset(preset);

@@ -61,8 +61,8 @@ impl PaletteRenderer {
 
         if let Some(txt) = self.brush(theme.text_primary) {
             let mut origin = D2D1_ELLIPSE::default().point;
-            origin.X = tr.x;
-            origin.Y = tr.y;
+            origin.x = tr.x;
+            origin.y = tr.y;
             unsafe {
                 self.rt.DrawTextLayout(
                     origin,

@@ -7,8 +7,8 @@ use windows::Win32::Graphics::Direct2D::{
 macro_rules! d2d_pt {
     ($x:expr, $y:expr) => {{
         let mut p = D2D1_ELLIPSE::default().point;
-        p.X = $x;
-        p.Y = $y;
+        p.x = $x;
+        p.y = $y;
         p
     }};
 }
@@ -382,7 +382,7 @@ impl MarkdownRenderer {
                             hits,
                         );
 
-                        if !cull || (*y + item_h >= state.viewport_top && *y <= state.viewport_bottom)
+                        if (!cull || (*y + item_h >= state.viewport_top && *y <= state.viewport_bottom))
                             && let Some(ml) = self.build_plain_layout(&marker_txt, &self.fmt_body, LIST_GUTTER)
                         {
                             unsafe {
