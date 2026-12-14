@@ -12,8 +12,8 @@ use windows::Win32::Graphics::Gdi::{
     DIB_RGB_COLORS, DeleteDC, GetDIBits, GetObjectW, HBITMAP,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
-    IsClipboardFormatAvailable, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
@@ -25,15 +25,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::core::w;
 
-/// Maximum UTF-8 byte length captured for a single text clipboard entry (512 KB).
-pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 512 * 1024;
-
 /// Decoded clipboard image payload normalized to lossless PNG bytes.
 #[derive(Debug, Clone)]
 pub struct ClipboardImageData {
     pub png_bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
 }
 
 /// RAII guard for Win32 clipboard ownership with bounded retry against transient locks.
@@ -66,11 +61,6 @@ impl Drop for ClipboardGuard {
 pub fn png_clipboard_format() -> u32 {
     static PNG_FMT: OnceLock<u32> = OnceLock::new();
     *PNG_FMT.get_or_init(|| unsafe { RegisterClipboardFormatW(w!("PNG")) })
-}
-
-/// Returns the monotonically increasing OS clipboard sequence number.
-pub fn clipboard_sequence_number() -> u32 {
-    unsafe { GetClipboardSequenceNumber() }
 }
 
 /// Reads Unicode text from the clipboard (capped at `max_bytes`).
@@ -131,12 +121,8 @@ pub fn read_clipboard_image_png() -> Option<ClipboardImageData> {
     let _guard = ClipboardGuard::open(None).ok()?;
 
     if has_png && let Some(data) = read_raw_clipboard_bytes(png_fmt) {
-        if let Ok(img) = image::load_from_memory(&data) {
-            return Some(ClipboardImageData {
-                png_bytes: data,
-                width: img.width(),
-                height: img.height(),
-            });
+        if image::load_from_memory(&data).is_ok() {
+            return Some(ClipboardImageData { png_bytes: data });
         }
     }
 
@@ -175,31 +161,6 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
     let _guard = ClipboardGuard::open(None)?;
     unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
     set_clipboard_bytes(CF_UNICODETEXT.0 as u32, bytes)
-}
-
-/// Writes a lossless PNG image to the Windows clipboard in both `"PNG"` and `CF_DIB` formats
-/// so both modern transparency-aware apps and legacy Win32 apps paste cleanly.
-pub fn write_clipboard_image(png_bytes: &[u8]) -> Result<(), String> {
-    let decoded = image::load_from_memory(png_bytes)
-        .map_err(|e| format!("failed to decode PNG for clipboard: {e}"))?
-        .to_rgba8();
-    let dib_bytes = encode_rgba_to_dib32(&decoded);
-
-    let _guard = ClipboardGuard::open(None)?;
-    unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))?;
-
-    set_clipboard_bytes(CF_DIB.0 as u32, &dib_bytes)?;
-    let png_fmt = png_clipboard_format();
-    if png_fmt != 0 {
-        let _ = set_clipboard_bytes(png_fmt, png_bytes);
-    }
-    Ok(())
-}
-
-/// Empties the Windows clipboard safely.
-pub fn clear_clipboard() -> Result<(), String> {
-    let _guard = ClipboardGuard::open(None)?;
-    unsafe { EmptyClipboard() }.map_err(|e| format!("EmptyClipboard failed: {e}"))
 }
 
 /// Writes `text` to the clipboard, restores focus to `target_hwnd`, and sends `Ctrl+V`.
@@ -299,8 +260,6 @@ fn encode_rgba_as_png(rgba: &RgbaImage) -> Option<ClipboardImageData> {
     rgba.write_to(&mut cursor, ImageFormat::Png).ok()?;
     Some(ClipboardImageData {
         png_bytes: cursor.into_inner(),
-        width: rgba.width(),
-        height: rgba.height(),
     })
 }
 
@@ -458,34 +417,3 @@ fn extract_hbitmap_to_rgba(hbmp: HBITMAP) -> Option<RgbaImage> {
     RgbaImage::from_raw(w, h, bgra)
 }
 
-/// Encodes an RGBA image as a standard bottom-up 32-bit BGRA `CF_DIB` block.
-fn encode_rgba_to_dib32(img: &RgbaImage) -> Vec<u8> {
-    let w = img.width() as usize;
-    let h = img.height() as usize;
-    let hdr_size = size_of::<BITMAPINFOHEADER>();
-    let mut out = Vec::with_capacity(hdr_size + w * h * 4);
-
-    out.extend_from_slice(&(hdr_size as u32).to_le_bytes());
-    out.extend_from_slice(&(img.width() as i32).to_le_bytes());
-    out.extend_from_slice(&(img.height() as i32).to_le_bytes()); // positive = bottom-up
-    out.extend_from_slice(&1u16.to_le_bytes()); // planes
-    out.extend_from_slice(&32u16.to_le_bytes()); // 32bpp BGRA
-    out.extend_from_slice(&BI_RGB.0.to_le_bytes());
-    out.extend_from_slice(&((w * h * 4) as u32).to_le_bytes());
-    out.extend_from_slice(&0i32.to_le_bytes());
-    out.extend_from_slice(&0i32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-
-    let raw = img.as_raw();
-    for y in (0..h).rev() {
-        let row = &raw[y * w * 4..(y + 1) * w * 4];
-        for px in row.chunks_exact(4) {
-            out.push(px[2]); // B
-            out.push(px[1]); // G
-            out.push(px[0]); // R
-            out.push(px[3]); // A
-        }
-    }
-    out
-}

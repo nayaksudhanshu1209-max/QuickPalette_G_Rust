@@ -67,18 +67,14 @@ pub enum SettingsTextField {
     BangTrigger,
     BangName,
     BangUrlTemplate,
-    BangHomepage,
     CmdName,
     CmdTarget,
-    CmdArgs,
-    CmdKeywords,
     IconSearch,
 }
 
 /// Quick-fill endpoint template for popular OpenAI-compatible BYOM providers.
 #[derive(Debug, Clone, Copy)]
 pub struct ProviderPreset {
-    pub id: &'static str,
     pub label: &'static str,
     pub default_model: &'static str,
     pub endpoint_url: &'static str,
@@ -86,37 +82,31 @@ pub struct ProviderPreset {
 
 pub const PROVIDER_PRESETS: &[ProviderPreset] = &[
     ProviderPreset {
-        id: "openai",
         label: "OpenAI",
         default_model: "gpt-4o-mini",
         endpoint_url: "https://api.openai.com/v1/chat/completions",
     },
     ProviderPreset {
-        id: "openrouter",
         label: "OpenRouter",
         default_model: "openai/gpt-4o-mini",
         endpoint_url: "https://openrouter.ai/api/v1/chat/completions",
     },
     ProviderPreset {
-        id: "groq",
         label: "Groq",
         default_model: "llama-3.3-70b-versatile",
         endpoint_url: "https://api.groq.com/openai/v1/chat/completions",
     },
     ProviderPreset {
-        id: "gemini",
         label: "Gemini",
         default_model: "gemini-2.5-flash",
         endpoint_url: "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     },
     ProviderPreset {
-        id: "deepseek",
         label: "DeepSeek",
         default_model: "deepseek-chat",
         endpoint_url: "https://api.deepseek.com/v1/chat/completions",
     },
     ProviderPreset {
-        id: "ollama",
         label: "Ollama (Local)",
         default_model: "llama3.2",
         endpoint_url: "http://localhost:11434/v1/chat/completions",
@@ -190,7 +180,6 @@ pub struct BangDraftForm {
     pub trigger: String,
     pub name: String,
     pub url_template: String,
-    pub homepage: String,
 }
 
 impl BangDraftForm {
@@ -202,12 +191,8 @@ impl BangDraftForm {
 /// Add/Edit form buffer for custom shell commands (`[commands]`).
 #[derive(Debug, Clone, Default)]
 pub struct CommandDraftForm {
-    pub editing_index: Option<usize>,
     pub name: String,
     pub target: String,
-    pub args: String,
-    pub keywords: String,
-    pub run_as_admin: bool,
 }
 
 impl CommandDraftForm {
@@ -245,7 +230,6 @@ pub struct IconStudioState {
     pub search_query: String,
     pub selected_preset: SobelPreset,
     pub indexed_apps: Vec<IndexedApp>,
-    pub selected_app_id: Option<String>,
 }
 
 impl Default for IconStudioState {
@@ -254,7 +238,6 @@ impl Default for IconStudioState {
             search_query: String::new(),
             selected_preset: SobelPreset::CleanOutline,
             indexed_apps: Vec::new(),
-            selected_app_id: None,
         }
     }
 }
@@ -305,7 +288,6 @@ impl SettingsState {
                 search_query: String::new(),
                 selected_preset: preset,
                 indexed_apps: apps,
-                selected_app_id: None,
             },
             toast: None,
         }
@@ -343,11 +325,8 @@ impl SettingsState {
             SettingsTextField::BangTrigger => &self.bang_form.trigger,
             SettingsTextField::BangName => &self.bang_form.name,
             SettingsTextField::BangUrlTemplate => &self.bang_form.url_template,
-            SettingsTextField::BangHomepage => &self.bang_form.homepage,
             SettingsTextField::CmdName => &self.cmd_form.name,
             SettingsTextField::CmdTarget => &self.cmd_form.target,
-            SettingsTextField::CmdArgs => &self.cmd_form.args,
-            SettingsTextField::CmdKeywords => &self.cmd_form.keywords,
             SettingsTextField::IconSearch => &self.icon_studio.search_query,
         }
     }
@@ -600,22 +579,17 @@ impl SettingsState {
             .to_ascii_lowercase();
         let name = self.bang_form.name.trim().to_string();
         let url_template = self.bang_form.url_template.trim().to_string();
-        let homepage = self.bang_form.homepage.trim().to_string();
         if trigger.is_empty() || trigger.contains(char::is_whitespace) {
             return Err("Bang trigger must be a single word (e.g. yt, gh, mdn)".to_string());
         }
         if name.is_empty() || url_template.is_empty() {
             return Err("Name and URL template are required".to_string());
         }
-        let home = if homepage.is_empty() {
-            url_template
-                .split('?')
-                .next()
-                .unwrap_or(&url_template)
-                .to_string()
-        } else {
-            homepage
-        };
+        let home = url_template
+            .split('?')
+            .next()
+            .unwrap_or(&url_template)
+            .to_string();
         let entry = BangEntry::new(&trigger, &name, &url_template, &home);
         match self.bang_form.editing_index {
             Some(idx) if idx < self.draft.bangs.len() => self.draft.bangs[idx] = entry,
@@ -640,12 +614,7 @@ impl SettingsState {
         if name.is_empty() || target.is_empty() {
             return Err("Command name and target executable/URI are required".to_string());
         }
-        let full_target = if self.cmd_form.args.trim().is_empty() {
-            target
-        } else {
-            format!("{target} {}", self.cmd_form.args.trim())
-        };
-        self.draft.commands.insert(name, full_target);
+        self.draft.commands.insert(name, target);
         self.cmd_form.clear();
         self.dirty = true;
         Ok(())

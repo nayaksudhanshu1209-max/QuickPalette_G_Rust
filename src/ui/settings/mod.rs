@@ -41,6 +41,8 @@ use crate::icons::IconEngine;
 use crate::plugins::apps::IndexedApp;
 use crate::ui::context_menu::pick_icon_image_file;
 use crate::win_utils::clipboard_io::read_clipboard_text;
+use crate::win_utils::set_run_at_startup;
+use crate::win_utils::set_run_at_startup;
 
 use self::renderer::{HitEntry, SettingsHit, SettingsPalette, SettingsRenderer};
 use self::state::{PROVIDER_PRESETS, SettingsState, TestConnStatus};
@@ -149,10 +151,6 @@ impl SettingsWindow {
         }
         win.invalidate();
         Ok(win)
-    }
-
-    pub fn hwnd(&self) -> HWND {
-        self.hwnd
     }
 
     pub fn is_alive(&self) -> bool {
@@ -364,9 +362,6 @@ impl SettingsWindow {
                 self.state.draft.ai.auto_fallback = !self.state.draft.ai.auto_fallback;
                 self.state.dirty = true;
             }
-            SettingsHit::ToggleCmdAdmin => {
-                self.state.cmd_form.run_as_admin = !self.state.cmd_form.run_as_admin;
-            }
             SettingsHit::CaptureHotkey => {
                 self.state.focused_field = None;
                 self.state.hotkey_capture.capturing = !self.state.hotkey_capture.capturing;
@@ -487,6 +482,8 @@ impl SettingsWindow {
     }
 
     fn save_and_apply(&mut self) {
+        self.state.draft.normalize();
+        let _ = set_run_at_startup(self.state.draft.run_at_startup);
         match self.state.draft.save() {
             Ok(()) => {
                 *self.config_lock.write() = self.state.draft.clone();

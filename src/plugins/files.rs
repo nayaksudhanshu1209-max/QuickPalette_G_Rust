@@ -184,9 +184,6 @@ impl FilesPlugin {
 }
 
 impl Plugin for FilesPlugin {
-    fn id(&self) -> &'static str { "files" }
-    fn handled_triggers(&self) -> &'static [&'static str] { &["f", "file"] }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         if ctx.trimmed_query.is_empty() {
             return Vec::new();

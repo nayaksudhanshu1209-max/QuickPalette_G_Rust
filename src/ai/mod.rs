@@ -30,8 +30,6 @@ pub struct SessionSummary {
     pub id: String,
     pub title: String,
     pub message_count: usize,
-    pub updated_epoch: u64,
-    pub last_model_id: Option<String>,
 }
 
 /// Disk-backed store for `?` Quick Answer sessions (`ai_sessions/<id>.json`) and
@@ -106,8 +104,6 @@ impl AiSessionStore {
                 id: s.id.clone(),
                 title: s.title.clone(),
                 message_count: s.messages.len(),
-                updated_epoch: s.updated_epoch,
-                last_model_id: s.last_model_id.clone(),
             })
             .collect()
     }
@@ -177,24 +173,6 @@ impl AiSessionStore {
             let _ = self.write_session_file(&s);
         }
         true
-    }
-
-    /// Deletes a single session file and cleans up any orphaned image attachments.
-    pub fn delete(&self, session_id: &str) -> bool {
-        let removed = {
-            let mut guard = self.sessions.write();
-            if let Some(pos) = guard.iter().position(|s| s.id == session_id) {
-                guard.remove(pos);
-                true
-            } else {
-                false
-            }
-        };
-        if removed {
-            let _ = fs::remove_file(self.session_path(session_id));
-            self.prune_orphan_attachments();
-        }
-        removed
     }
 
     /// Deletes all persisted sessions and temporary attachments.
@@ -320,10 +298,6 @@ impl AiRuntime {
         self.store.get(&id)
     }
 
-    pub fn active_session_id(&self) -> Option<String> {
-        self.active_session_id.read().clone()
-    }
-
     pub fn status_banner(&self) -> Option<String> {
         self.status_banner.read().clone()
     }
@@ -348,15 +322,6 @@ impl AiRuntime {
         *self.active_session_id.write() = Some(session_id.to_string());
         *self.status_banner.write() = None;
         true
-    }
-
-    /// Deletes a session; clears `active_session_id` if it was currently selected.
-    pub fn delete_session(&self, session_id: &str) {
-        if self.active_session_id.read().as_deref() == Some(session_id) {
-            self.engine.cancel_active();
-            *self.active_session_id.write() = None;
-        }
-        self.store.delete(session_id);
     }
 
     /// Persists the current unsent input draft and optional quoted reply snippet on the active session.

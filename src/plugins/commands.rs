@@ -391,14 +391,6 @@ impl Default for CommandsPlugin {
 }
 
 impl Plugin for CommandsPlugin {
-    fn id(&self) -> &'static str {
-        "commands"
-    }
-
-    fn handled_triggers(&self) -> &'static [&'static str] {
-        &["pwr", "power", "cmd", "sys"]
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         if ctx.trimmed_query.is_empty()
             || ctx.config.suggestion_limits.cap_for(SearchBucket::Commands) == 0

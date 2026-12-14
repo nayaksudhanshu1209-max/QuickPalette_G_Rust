@@ -72,16 +72,7 @@ impl SobelPreset {
         }
     }
 
-    pub fn from_name(name: &str) -> Self {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "bold_ink" | "bold ink" | "bold" => Self::BoldInk,
-            "crisp_edge" | "crisp edge" | "crisp" => Self::CrispEdge,
-            "soft_silhouette" | "soft silhouette" | "silhouette" => Self::SoftSilhouette,
-            "minimal_sketch" | "minimal sketch" | "sketch" => Self::MinimalSketch,
-            _ => Self::CleanOutline,
-        }
     }
-}
 
 struct LruEntry {
     mask: Arc<[u8; MASK_BYTES]>,

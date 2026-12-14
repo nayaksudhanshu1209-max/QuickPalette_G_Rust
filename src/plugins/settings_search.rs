@@ -289,14 +289,6 @@ impl Default for SettingsSearchPlugin {
 }
 
 impl Plugin for SettingsSearchPlugin {
-    fn id(&self) -> &'static str {
-        "settings_search"
-    }
-
-    fn handled_triggers(&self) -> &'static [&'static str] {
-        &["set", "settings"]
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         if ctx.trimmed_query.is_empty() || ctx.config.suggestion_limits.limit_settings == 0 {
             return Vec::new();

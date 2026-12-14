@@ -23,7 +23,6 @@ use super::types::{
 const RESOLVE_TIMEOUT_MS: i32 = 10_000;
 const CONNECT_TIMEOUT_MS: i32 = 10_000;
 const SEND_TIMEOUT_MS: i32 = 30_000;
-const RECEIVE_TIMEOUT_MS: i32 = 45_000;
 const TEST_RECEIVE_TIMEOUT_MS: i32 = 15_000;
 
 /// Maximum error/non-streaming response body retained in memory (512 KB).

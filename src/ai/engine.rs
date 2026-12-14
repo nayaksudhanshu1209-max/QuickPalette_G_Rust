@@ -79,8 +79,7 @@ impl From<&AiModelProfile> for CandidateProfile {
 }
 
 /// Active in-flight generation handle supporting instant cancellation (`Esc` / `Ctrl+N` / shutdown).
-struct ActiveGeneration {
-    request_id: u64,
+ struct ActiveGeneration {
     session_id: String,
     cancel_flag: Arc<AtomicBool>,
 }
@@ -124,14 +123,6 @@ impl AiEngine {
             .is_some_and(|g| !g.cancel_flag.load(Ordering::Acquire))
     }
 
-    /// Returns the active generation's `(request_id, session_id)` if running.
-    pub fn active_request(&self) -> Option<(u64, String)> {
-        self.active_gen
-            .lock()
-            .as_ref()
-            .map(|g| (g.request_id, g.session_id.clone()))
-    }
-
     /// Cancels any currently streaming request cooperatively.
     pub fn cancel_active(&self) {
         if let Some(active) = self.active_gen.lock().take() {
@@ -141,7 +132,6 @@ impl AiEngine {
                 &self.notify_pending,
                 self.notify_hwnd,
                 AiEvent::Cancelled {
-                    request_id: active.request_id,
                     session_id: active.session_id,
                 },
             );
@@ -175,7 +165,6 @@ impl AiEngine {
         let request_id = self.next_request_id.fetch_add(1, Ordering::AcqRel);
         let cancel_flag = Arc::new(AtomicBool::new(false));
         *self.active_gen.lock() = Some(ActiveGeneration {
-            request_id,
             session_id: session_id.clone(),
             cancel_flag: Arc::clone(&cancel_flag),
         });
@@ -239,7 +228,6 @@ impl AiEngine {
                                 AiEvent::TestConnectionResult {
                                     model_id,
                                     ok: false,
-                                    latency_ms: 0,
                                     detail: format!("DPAPI key decrypt failed: {e}"),
                                 },
                             );
@@ -251,16 +239,14 @@ impl AiEngine {
                 };
 
                 let event = match test_connection(&endpoint_url, &model_name, secret.as_str(), &shutdown) {
-                    Ok((latency_ms, detail)) => AiEvent::TestConnectionResult {
+                    Ok((_, detail)) => AiEvent::TestConnectionResult {
                         model_id,
                         ok: true,
-                        latency_ms,
                         detail,
                     },
                     Err(err) => AiEvent::TestConnectionResult {
                         model_id,
                         ok: false,
-                        latency_ms: 0,
                         detail: err,
                     },
                 };
@@ -300,7 +286,6 @@ fn run_streaming_job(
                 &notify_pending,
                 hwnd_raw,
                 AiEvent::Started {
-                    request_id,
                     session_id: session_id.clone(),
                     model_id: profile.id.clone(),
                     model_label: profile.label.clone(),
@@ -324,11 +309,9 @@ fn run_streaming_job(
                         &events,
                         &notify_pending,
                         hwnd_raw,
-                        request_id,
                         &session_id,
                         &profile.label,
                         &candidates[idx + 1].label,
-                        "DPAPI decrypt error",
                     );
                 }
                 continue;
@@ -354,10 +337,8 @@ fn run_streaming_job(
                     &notify_pending,
                     hwnd_raw,
                     AiEvent::Error {
-                        request_id,
                         session_id,
                         message: msg,
-                        retryable: false,
                     },
                 );
                 return;
@@ -388,7 +369,6 @@ fn run_streaming_job(
                     text: t.to_string(),
                 },
                 StreamDelta::Reasoning(r) => AiEvent::ReasoningDelta {
-                    request_id,
                     session_id: session_id.clone(),
                     text: r.to_string(),
                 },
@@ -411,7 +391,6 @@ fn run_streaming_job(
                     &notify_pending,
                     hwnd_raw,
                     AiEvent::Completed {
-                        request_id,
                         session_id,
                         model_id: profile.id.clone(),
                         model_label: profile.label.clone(),
@@ -434,11 +413,9 @@ fn run_streaming_job(
                         &events,
                         &notify_pending,
                         hwnd_raw,
-                        request_id,
                         &session_id,
                         &profile.label,
                         &candidates[idx + 1].label,
-                        &err.message,
                     );
                     last_error = Some(err);
                     continue;
@@ -449,10 +426,8 @@ fn run_streaming_job(
                     &notify_pending,
                     hwnd_raw,
                     AiEvent::Error {
-                        request_id,
                         session_id,
                         message: format!("{}: {}", profile.label, err.message),
-                        retryable: err.kind != ProviderErrorKind::BadRequest,
                     },
                 );
                 return;
@@ -466,10 +441,8 @@ fn run_streaming_job(
             &notify_pending,
             hwnd_raw,
             AiEvent::Error {
-                request_id,
                 session_id,
                 message: format!("All configured AI models failed ({})", err.message),
-                retryable: true,
             },
         );
     }
@@ -527,27 +500,22 @@ fn apply_cooldown(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_failover(
     events: &Mutex<VecDeque<AiEvent>>,
     notify_pending: &AtomicBool,
     hwnd_raw: usize,
-    request_id: u64,
     session_id: &str,
     from_label: &str,
     to_label: &str,
-    reason: &str,
 ) {
     push_and_notify(
         events,
         notify_pending,
         hwnd_raw,
         AiEvent::Failover {
-            request_id,
             session_id: session_id.to_string(),
             from_label: from_label.to_string(),
             to_label: to_label.to_string(),
-            reason: reason.to_string(),
         },
     );
 }

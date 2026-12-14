@@ -24,10 +24,6 @@ impl Default for CalculatorPlugin {
 }
 
 impl Plugin for CalculatorPlugin {
-    fn id(&self) -> &'static str {
-        "calculator"
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         let raw = ctx.trimmed_query;
         if raw.is_empty() {

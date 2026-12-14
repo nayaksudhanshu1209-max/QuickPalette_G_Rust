@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-pub use dpapi::{atomic_write_string, dpapi_decrypt, dpapi_encrypt, portable_path};
+pub use dpapi::{atomic_write_string, portable_path};
 pub use themes::{ResolvedTheme, Rgba, THEME_PRESETS, find_preset};
 pub use types::*;
 
@@ -233,27 +233,6 @@ impl AppConfig {
         }
     }
 
-    /// Decrypts a model's optional DPAPI-encrypted API key for in-memory Authorization headers.
-    pub fn decrypt_model_api_key(profile: &AiModelProfile) -> Option<String> {
-        let enc = profile.api_key_enc.as_deref()?.trim();
-        if enc.is_empty() {
-            return None;
-        }
-        dpapi_decrypt(enc).ok().filter(|plain| !plain.trim().is_empty())
-    }
-
-    /// Encrypts and stores a plaintext API key (or clears it when `None`/empty).
-    pub fn set_model_api_key(
-        profile: &mut AiModelProfile,
-        plaintext: Option<&str>,
-    ) -> Result<(), String> {
-        profile.api_key_enc = match plaintext.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(secret) => Some(dpapi_encrypt(secret)?),
-            None => None,
-        };
-        Ok(())
-    }
-
     pub fn is_hidden(&self, canonical_id: &str) -> bool {
         self.hidden_ids.iter().any(|id| id.eq_ignore_ascii_case(canonical_id))
     }
@@ -262,10 +241,6 @@ impl AppConfig {
         if !canonical_id.is_empty() && !self.is_hidden(canonical_id) {
             self.hidden_ids.push(canonical_id.to_string());
         }
-    }
-
-    pub fn unhide_all(&mut self) {
-        self.hidden_ids.clear();
     }
 
     /// Records a launch for global (`g|id`) and optional query-prefix (`p|prefix|id`) frecency.
@@ -296,25 +271,6 @@ impl AppConfig {
             total += score_frecency_entry(*entry, now, 28);
         }
         total.min(350)
-    }
-
-    /// Records a direct URL launch habit (capped at 200 most recent/frequent entries).
-    pub fn record_url_habit(&mut self, query_key: &str, url: &str) {
-        let key = query_key.trim().to_ascii_lowercase();
-        let url = url.trim();
-        if key.is_empty() || url.is_empty() {
-            return;
-        }
-        let now = now_epoch_secs();
-        self.habits
-            .entry(key)
-            .and_modify(|e| {
-                e.url = url.to_string();
-                e.count = e.count.saturating_add(1);
-                e.last_used_epoch = now;
-            })
-            .or_insert(UrlHabitEntry { url: url.to_string(), count: 1, last_used_epoch: now });
-        prune_by_recency(&mut self.habits, MAX_URL_HABITS, |v| (v.last_used_epoch, v.count));
     }
 }
 

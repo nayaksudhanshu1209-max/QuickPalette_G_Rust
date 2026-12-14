@@ -56,7 +56,6 @@ impl RectF {
 /// View-model for a single visible row inside the palette list.
 #[derive(Debug, Clone, Default)]
 pub struct PaletteRowView {
-    pub id: String,
     pub title: String,
     pub subtitle: String,
     pub badge: String,
@@ -89,7 +88,6 @@ pub struct PopoverState {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopoverKind {
     ModelSwitcher,
-    ContextMenu,
 }
 
 impl PopoverState {

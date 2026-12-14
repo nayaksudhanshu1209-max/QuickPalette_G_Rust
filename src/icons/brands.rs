@@ -6,30 +6,6 @@ use crate::ui::palette::layout::RectF;
 
 use super::vectors::ViewBoxCanvas;
 
-/// Canonical list of all 20 built-in Direct2D brand vector icons.
-pub const BRAND_ICON_NAMES: &[&str] = &[
-    "vscode",
-    "chrome",
-    "edge",
-    "firefox",
-    "brave",
-    "github",
-    "discord",
-    "spotify",
-    "youtube",
-    "steam",
-    "notion",
-    "obsidian",
-    "telegram",
-    "whatsapp",
-    "vlc",
-    "powershell",
-    "windows_terminal",
-    "explorer",
-    "google",
-    "reddit",
-];
-
 /// Infers a built-in brand icon from an application's display name and AUMID/executable path.
 pub fn detect_brand_for_app(name: &str, aumid_or_path: &str) -> Option<&'static str> {
     let n = name.trim().to_ascii_lowercase();

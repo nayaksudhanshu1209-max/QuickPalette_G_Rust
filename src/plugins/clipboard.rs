@@ -262,15 +262,6 @@ impl ClipboardPlugin {
         true
     }
 
-    /// Clears all non-pinned items while keeping pinned clips intact.
-    pub fn clear_unpinned(&self) {
-        {
-            let mut guard = self.items.write();
-            guard.retain(|e| e.pinned);
-        }
-        self.save_to_disk();
-        self.prune_orphan_images();
-    }
 
     /// Writes the selected clip (text or dual-format PNG+DIB) to the clipboard and sends `Ctrl+V`
     /// to `target_hwnd` without stealing foreground focus.
@@ -390,14 +381,6 @@ impl ClipboardPlugin {
 }
 
 impl Plugin for ClipboardPlugin {
-    fn id(&self) -> &'static str {
-        "clipboard"
-    }
-
-    fn handled_triggers(&self) -> &'static [&'static str] {
-        &["cb", "clip", "clipboard"]
-    }
-
     fn query_root(&self, _ctx: &AppContext<'_>) -> Vec<SearchResult> {
         // Clipboard history lives exclusively inside `cb ` (and the 60s Recent Clip prompt).
         Vec::new()

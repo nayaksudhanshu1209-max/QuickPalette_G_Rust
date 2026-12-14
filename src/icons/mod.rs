@@ -141,11 +141,6 @@ impl IconEngine {
         }
 
         match hint {
-            IconHint::Brand(name) => {
-                if !draw_brand_icon(rt, factory, brush, name, rect) {
-                    draw_generic_icon(rt, factory, brush, "apps", rect);
-                }
-            }
             IconHint::App { id, target_path } => {
                 let target_str = target_path
                     .as_deref()
@@ -381,7 +376,6 @@ fn rgba_to_premultiplied_bgra(rgba: &[u8]) -> Vec<u8> {
 fn custom_override_key(hint: &IconHint) -> Option<&str> {
     match hint {
         IconHint::App { id, .. } => Some(id.as_str()),
-        IconHint::Brand(name) => Some(*name),
         _ => None,
     }
 }

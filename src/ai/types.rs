@@ -111,17 +111,14 @@ impl AiChatSession {
 #[derive(Debug, Clone)]
 pub enum AiEvent {
     Started {
-        request_id: u64,
         session_id: String,
         model_id: String,
         model_label: String,
     },
     Failover {
-        request_id: u64,
         session_id: String,
         from_label: String,
         to_label: String,
-        reason: String,
     },
     Delta {
         request_id: u64,
@@ -129,31 +126,25 @@ pub enum AiEvent {
         text: String,
     },
     ReasoningDelta {
-        request_id: u64,
         session_id: String,
         text: String,
     },
     Completed {
-        request_id: u64,
         session_id: String,
         model_id: String,
         model_label: String,
         elapsed_ms: u64,
     },
     Error {
-        request_id: u64,
         session_id: String,
         message: String,
-        retryable: bool,
     },
     Cancelled {
-        request_id: u64,
         session_id: String,
     },
     TestConnectionResult {
         model_id: String,
         ok: bool,
-        latency_ms: u64,
         detail: String,
     },
 }
@@ -358,8 +349,6 @@ pub struct SseChoice {
     pub delta: SseDelta,
     #[serde(default)]
     pub message: Option<SseDelta>,
-    #[serde(default)]
-    pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]

@@ -101,15 +101,6 @@ pub enum MdBlock {
     HorizontalRule,
 }
 
-/// Flattens a slice of `InlineSpan`s into plain text (used for DirectWrite layout & copy).
-pub fn spans_plain_text(spans: &[InlineSpan]) -> String {
-    let mut out = String::new();
-    for s in spans {
-        out.push_str(&s.text);
-    }
-    out
-}
-
 /// Parses a complete or mid-stream Markdown + LaTeX document into renderable `MdBlock`s.
 pub fn parse_markdown(input: &str) -> Vec<MdBlock> {
     let normalized = input.replace("\r\n", "\n").replace('\r', "\n");

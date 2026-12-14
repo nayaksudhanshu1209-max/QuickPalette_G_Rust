@@ -3,7 +3,6 @@ pub mod parser;
 pub mod renderer;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D1_COLOR_F};
 use windows::Win32::Graphics::Direct2D::{
@@ -102,7 +101,6 @@ pub enum ChatHitTarget {
         rect: RectF,
     },
     QuoteMessage {
-        message_id: String,
         snippet: String,
         rect: RectF,
     },
@@ -111,13 +109,6 @@ pub enum ChatHitTarget {
     },
     ToggleReasoning {
         message_id: String,
-        rect: RectF,
-    },
-    RemovePendingImage {
-        index: usize,
-        rect: RectF,
-    },
-    ClearQuote {
         rect: RectF,
     },
 }
@@ -130,9 +121,7 @@ impl ChatHitTarget {
             | Self::CopyMessage { rect, .. }
             | Self::QuoteMessage { rect, .. }
             | Self::RetryLast { rect }
-            | Self::ToggleReasoning { rect, .. }
-            | Self::RemovePendingImage { rect, .. }
-            | Self::ClearQuote { rect } => *rect,
+            | Self::ToggleReasoning { rect, .. } => *rect,
         }
     }
 }
@@ -335,79 +324,7 @@ impl AiChatView {
         hits
     }
 
-    /// Renders optional composer overlays above/below the `?` input box: quoted-reply bar
-    /// and staged vision image attachment chips with clickable `×` remove buttons.
-    #[allow(clippy::too_many_arguments)]
-    pub fn render_composer_overlays(
-        &self,
-        rt: &ID2D1DCRenderTarget,
-        area: RectF,
-        quoted_reply: Option<&str>,
-        pending_images: &[PathBuf],
-        colors: &MdThemeColors,
-        icons: &IconEngine,
-    ) -> (f32, Vec<ChatHitTarget>) {
-        let mut hits = Vec::new();
-        let Ok(brushes) = ChatBrushes::create(rt, colors) else {
-            return (0.0, hits);
-        };
-
-        let mut y = area.y;
-        if let Some(quote) = quoted_reply.map(str::trim).filter(|q| !q.is_empty()) {
-            let bar_h = 26.0;
-            let bar = rr(area.x, y, area.w, bar_h, 6.0);
-            let accent_bar = rr(area.x + 2.0, y + 4.0, 3.0, bar_h - 8.0, 1.5);
-            unsafe {
-                rt.FillRoundedRectangle(&bar, &brushes.bubble_bg);
-                rt.FillRoundedRectangle(&accent_bar, &brushes.accent);
-            }
-            let preview = format!("Replying to: {}", truncate_single_line(quote, 76));
-            self.draw_text(rt, &preview, &self.fmt_meta, area.x + 12.0, y + 6.0, area.w - 38.0, &brushes.muted, false);
-
-            let close_rect = RectF {
-                x: area.x + area.w - 22.0,
-                y: y + 4.0,
-                w: 18.0,
-                h: 18.0,
-            };
-            self.draw_text(rt, "×", &self.fmt_meta, close_rect.x, close_rect.y + 1.0, close_rect.w, &brushes.muted, true);
-            hits.push(ChatHitTarget::ClearQuote { rect: close_rect });
-            y += bar_h + 6.0;
-        }
-
-        if !pending_images.is_empty() {
-            let mut cx = area.x;
-            for (idx, path) in pending_images.iter().enumerate() {
-                if cx + THUMB_SIZE > area.x + area.w {
-                    break;
-                }
-                let card = RectF { x: cx, y, w: THUMB_SIZE, h: THUMB_SIZE };
-                let card_rr = rr(card.x, card.y, card.w, card.h, 6.0);
-                unsafe {
-                    rt.FillRoundedRectangle(&card_rr, &brushes.bubble_bg);
-                    rt.DrawRoundedRectangle(&card_rr, &brushes.border, 1.0, None);
-                }
-                let inner = RectF {
-                    x: card.x + 3.0,
-                    y: card.y + 3.0,
-                    w: card.w - 6.0,
-                    h: card.h - 6.0,
-                };
-                icons.draw_image_thumbnail(rt, path, inner, 1.0);
-
-                let rm = RectF { x: card.x + card.w - 16.0, y: card.y + 2.0, w: 14.0, h: 14.0 };
-                let rm_rr = rr(rm.x, rm.y, rm.w, rm.h, 7.0);
-                unsafe { rt.FillRoundedRectangle(&rm_rr, &brushes.pill_bg) };
-                self.draw_text(rt, "×", &self.fmt_meta, rm.x, rm.y - 1.0, rm.w, &brushes.text, true);
-                hits.push(ChatHitTarget::RemovePendingImage { index: idx, rect: rm });
-                cx += THUMB_SIZE + 8.0;
-            }
-            y += THUMB_SIZE + 6.0;
-        }
-
-        ((y - area.y).max(0.0), hits)
-    }
-
+    
     #[allow(clippy::too_many_arguments)]
     fn draw_user_bubble(
         &self,
@@ -578,7 +495,6 @@ impl AiChatView {
 
                 let quote_r = self.draw_pill(rt, px, cur_y, 50.0, "Quote", false, brushes);
                 hits.push(ChatHitTarget::QuoteMessage {
-                    message_id: msg.id.clone(),
                     snippet: truncate_single_line(&msg.content, 160),
                     rect: quote_r,
                 });

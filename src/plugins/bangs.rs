@@ -63,10 +63,6 @@ impl Default for BangsPlugin {
 }
 
 impl Plugin for BangsPlugin {
-    fn id(&self) -> &'static str {
-        "bangs"
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         let q = ctx.trimmed_query;
         if q.is_empty() {

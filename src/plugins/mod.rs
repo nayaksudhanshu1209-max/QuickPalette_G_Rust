@@ -102,11 +102,6 @@ impl PluginRegistry {
         self.apps.snapshot()
     }
 
-    /// Looks up a single indexed application by canonical ID (`app:<aumid>`).
-    pub fn find_app_by_id(&self, id: &str) -> Option<IndexedApp> {
-        self.apps.find_by_id(id)
-    }
-
     /// Synchronizes an inline rename directly into the in-memory file index.
     pub fn notify_file_renamed(&self, old_path: &Path, new_path: &Path) {
         self.files.update_renamed_path(old_path, new_path);
@@ -160,9 +155,7 @@ impl PluginRegistry {
             }
             ResultAction::PasteClipboardClip { .. } => self.execute_recent_clip_paste(ctx)?,
             ResultAction::ShellOpen { .. } => self.execute_shell_result(result, ctx)?,
-            ResultAction::OpenAiChat { .. } | ResultAction::ActivateChip { .. } => {
-                ExecOutcome::HideKeepState
-            }
+            ResultAction::OpenAiChat { .. } => ExecOutcome::HideKeepState,
         };
 
         self.record_telemetry(result, ctx.trimmed_query, config_lock);
@@ -305,7 +298,6 @@ impl PluginRegistry {
 /// Converts a scored `SearchResult` into a renderable `PaletteRowView` for `PaletteRenderer`.
 pub fn result_to_row_view(res: &SearchResult) -> PaletteRowView {
     PaletteRowView {
-        id: res.id.clone(),
         title: res.title.clone(),
         subtitle: res.subtitle.clone(),
         badge: res.badge.clone(),

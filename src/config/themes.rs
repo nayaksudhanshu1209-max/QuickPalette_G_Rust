@@ -46,19 +46,8 @@ impl Rgba {
         }
     }
 
-    pub fn to_hex_rgb(self) -> String {
-        format!("#{:02X}{:02X}{:02X}", self.r, self.g, self.b)
-    }
-
     pub const fn with_alpha(self, a: u8) -> Self {
         Self { a, ..self }
-    }
-
-    pub fn with_alpha_f32(self, alpha: f32) -> Self {
-        Self {
-            a: (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
-            ..self
-        }
     }
 
     /// Linearly blends `self` toward `other` by `t` in `0.0..=1.0`.
@@ -99,11 +88,7 @@ impl Rgba {
         }
     }
 
-    /// Win32 GDI `COLORREF` (`0x00BBGGRR`) for native Settings dialog brushes.
-    pub const fn to_colorref(self) -> u32 {
-        (self.r as u32) | ((self.g as u32) << 8) | ((self.b as u32) << 16)
     }
-}
 
 /// Definition of one of the 8 built-in QuickPalette theme presets.
 #[derive(Debug, Clone, Copy)]
@@ -222,13 +207,11 @@ pub struct ResolvedTheme {
     pub text_secondary: Rgba,
     pub text_muted: Rgba,
     pub accent: Rgba,
-    pub accent_fg: Rgba,
     pub selection_bg: Rgba,
     pub selection_border: Rgba,
     pub hover_bg: Rgba,
     pub chip_bg: Rgba,
     pub chip_border: Rgba,
-    pub code_bg: Rgba,
     pub scrim: Rgba,
 }
 
@@ -287,12 +270,6 @@ impl ResolvedTheme {
             Rgba::new(255, 255, 255, 44)
         };
 
-        let accent_fg = if accent.is_light() {
-            Rgba::rgb(0x11, 0x13, 0x18)
-        } else {
-            Rgba::rgb(0xFF, 0xFF, 0xFF)
-        };
-
         let selection_bg = if is_light {
             accent.with_alpha(34)
         } else {
@@ -307,11 +284,6 @@ impl ResolvedTheme {
 
         let chip_bg = accent.with_alpha(if is_light { 34 } else { 42 });
         let chip_border = accent.with_alpha(if is_light { 120 } else { 130 });
-        let code_bg = if is_light {
-            base_bg.mix(Rgba::rgb(0, 0, 0), 0.055)
-        } else {
-            base_bg.mix(Rgba::rgb(0, 0, 0), 0.34)
-        };
 
         let scrim = if is_light {
             Rgba::new(15, 23, 42, 85)
@@ -331,13 +303,11 @@ impl ResolvedTheme {
             text_secondary,
             text_muted,
             accent,
-            accent_fg,
             selection_bg,
             selection_border,
             hover_bg,
             chip_bg,
             chip_border,
-            code_bg,
             scrim,
         }
     }

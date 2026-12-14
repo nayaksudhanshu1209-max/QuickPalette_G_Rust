@@ -8,38 +8,6 @@ use windows::Win32::Graphics::Direct2D::{
 
 use crate::ui::palette::layout::RectF;
 
-/// Canonical list of all 28 built-in generic Direct2D vector icons.
-pub const GENERIC_ICON_NAMES: &[&str] = &[
-    "search",
-    "apps",
-    "folder",
-    "file",
-    "code",
-    "terminal",
-    "settings",
-    "calculator",
-    "globe",
-    "clipboard",
-    "sparkles",
-    "power",
-    "lock",
-    "moon",
-    "monitor",
-    "volume",
-    "wifi",
-    "bluetooth",
-    "battery",
-    "palette",
-    "shield",
-    "refresh",
-    "clock",
-    "image",
-    "play",
-    "archive",
-    "user",
-    "bolt",
-];
-
 /// Maps a lowercase file extension (without leading dot) to one of the 28 generic icons.
 pub fn icon_for_extension(ext: &str) -> &'static str {
     match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {

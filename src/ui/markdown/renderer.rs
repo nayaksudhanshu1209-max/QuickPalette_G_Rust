@@ -91,7 +91,6 @@ pub struct MdRenderOutput {
 /// Cached DirectWrite text formats for Markdown & LaTeX rendering.
 pub struct MarkdownRenderer {
     dwrite: IDWriteFactory,
-    ui_font: String,
     mono_font: String,
     base_size: f32,
     fmt_body: IDWriteTextFormat,
@@ -124,7 +123,6 @@ impl MarkdownRenderer {
 
         Ok(Self {
             dwrite,
-            ui_font: ui_font.to_string(),
             mono_font: mono_font.to_string(),
             base_size: sz,
             fmt_body,
@@ -136,21 +134,6 @@ impl MarkdownRenderer {
             fmt_mono_small,
             fmt_math,
         })
-    }
-
-    pub fn base_font_size(&self) -> f32 {
-        self.base_size
-    }
-
-    pub fn ui_font(&self) -> &str {
-        &self.ui_font
-    }
-
-    /// Computes exact wrapped height for a parsed Markdown block list without painting.
-    pub fn measure_height(&self, blocks: &[MdBlock], max_width: f32) -> f32 {
-        let mut cursor_y = 0.0f32;
-        self.measure_block_slice(blocks, max_width.max(40.0), &mut cursor_y);
-        cursor_y
     }
 
     /// Renders `blocks` starting at `(origin_x, origin_y)` within `max_width`, returning
@@ -188,55 +171,6 @@ impl MarkdownRenderer {
         }
     }
 
-    fn measure_block_slice(&self, blocks: &[MdBlock], width: f32, y: &mut f32) {
-        for (idx, block) in blocks.iter().enumerate() {
-            if idx > 0 {
-                *y += BLOCK_GAP;
-            }
-            match block {
-                MdBlock::Heading { level, spans } => {
-                    let fmt = self.heading_format(*level);
-                    *y += self.measure_spans_height(spans, fmt, width);
-                }
-                MdBlock::Paragraph { spans } => {
-                    *y += self.measure_spans_height(spans, &self.fmt_body, width);
-                }
-                MdBlock::CodeBlock { code, .. } => {
-                    let inner_w = (width - CODE_PAD_X * 2.0).max(24.0);
-                    let code_h = self.measure_plain_height(code, &self.fmt_mono, inner_w);
-                    *y += CODE_HEADER_H + CODE_PAD_Y * 2.0 + code_h.max(16.0);
-                }
-                MdBlock::MathBlock { rendered } => {
-                    let inner_w = (width - 24.0).max(24.0);
-                    let mh = self.measure_plain_height(rendered, &self.fmt_math, inner_w);
-                    *y += mh.max(20.0) + 14.0;
-                }
-                MdBlock::BlockQuote { blocks: inner } => {
-                    let start = *y;
-                    self.measure_block_slice(inner, (width - QUOTE_INDENT).max(32.0), y);
-                    if *y <= start {
-                        *y = start + self.base_size;
-                    }
-                }
-                MdBlock::List { items } => {
-                    for (li, item) in items.iter().enumerate() {
-                        if li > 0 {
-                            *y += 4.0;
-                        }
-                        let ind = f32::from(item.indent) * 14.0;
-                        let item_w = (width - ind - LIST_GUTTER).max(24.0);
-                        *y += self.measure_spans_height(&item.spans, &self.fmt_body, item_w);
-                    }
-                }
-                MdBlock::Table { headers, rows, .. } => {
-                    *y += self.measure_table_height(headers, rows, width);
-                }
-                MdBlock::HorizontalRule => {
-                    *y += 9.0;
-                }
-            }
-        }
-    }
 
     #[allow(clippy::too_many_arguments)]
     fn draw_block_slice(
@@ -703,22 +637,6 @@ impl MarkdownRenderer {
             .map(|(l, _)| layout_height(&l))
             .unwrap_or(self.base_size)
             .max(self.base_size)
-    }
-
-    fn measure_plain_height(&self, text: &str, fmt: &IDWriteTextFormat, width: f32) -> f32 {
-        self.build_plain_layout(text, fmt, width)
-            .map(|l| layout_height(&l))
-            .unwrap_or(self.base_size)
-    }
-
-    fn measure_table_height(&self, headers: &[Vec<InlineSpan>], rows: &[Vec<Vec<InlineSpan>>], width: f32) -> f32 {
-        let cols = headers.len().max(1);
-        let cell_w = ((width / cols as f32) - TABLE_CELL_PAD_X * 2.0).max(16.0);
-        let mut h = self.measure_table_row_height(headers, cell_w);
-        for row in rows {
-            h += self.measure_table_row_height(row, cell_w);
-        }
-        h
     }
 
     fn measure_table_row_height(&self, cells: &[Vec<InlineSpan>], cell_inner_w: f32) -> f32 {

@@ -226,14 +226,6 @@ impl AppsPlugin {
 }
 
 impl Plugin for AppsPlugin {
-    fn id(&self) -> &'static str {
-        "apps"
-    }
-
-    fn handled_triggers(&self) -> &'static [&'static str] {
-        &["app", "a"]
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult> {
         if ctx.trimmed_query.is_empty() || ctx.config.suggestion_limits.limit_apps == 0 {
             return Vec::new();

@@ -37,7 +37,6 @@ impl PaletteWindow {
             Some(ModeChip::Rename { target }) => {
                 let name = target.file_name().and_then(|n| n.to_str()).unwrap_or("file");
                 self.rows.push(PaletteRowView {
-                    id: "rename:confirm".into(),
                     title: format!("Rename \"{name}\""),
                     subtitle: if trimmed.is_empty() {
                         "Type the new filename and press Enter".into()
@@ -80,10 +79,7 @@ impl PaletteWindow {
                 let cfg = self.config.read();
                 let ctx = AppContext {
                     config: &cfg,
-                    host_hwnd: self.host_hwnd,
-                    palette_hwnd: self.hwnd,
                     prev_fg_hwnd: self.prev_fg_hwnd,
-                    raw_query: &raw_query,
                     trimmed_query: trimmed,
                     has_editable_caret: self.has_editable_caret,
                 };
@@ -103,10 +99,7 @@ impl PaletteWindow {
                 let cfg = self.config.read();
                 let ctx = AppContext {
                     config: &cfg,
-                    host_hwnd: self.host_hwnd,
-                    palette_hwnd: self.hwnd,
                     prev_fg_hwnd: self.prev_fg_hwnd,
-                    raw_query: &raw_query,
                     trimmed_query: trimmed,
                     has_editable_caret: self.has_editable_caret,
                 };
@@ -415,10 +408,6 @@ impl PaletteWindow {
         match outcome {
             ExecOutcome::HideAndReset => self.hide(true),
             ExecOutcome::HideKeepState => self.hide(false),
-            ExecOutcome::KeepOpenStatus(msg) => {
-                self.status_notice = Some(msg);
-                self.repaint();
-            }
             ExecOutcome::SwitchToAskAndSend(prompt) => {
                 self.input.clear_text_only();
                 self.input.active_chip = Some(ModeChip::Ask);
@@ -566,16 +555,6 @@ impl PaletteWindow {
             ChatHitTarget::ToggleReasoning { message_id, .. } => {
                 self.ai_view_state.toggle_reasoning(&message_id);
                 self.repaint();
-            }
-            ChatHitTarget::RemovePendingImage { index, .. } => {
-                if index < self.input.attached_images.len() {
-                    self.input.attached_images.remove(index);
-                    self.recompute_layout_and_repaint(false);
-                }
-            }
-            ChatHitTarget::ClearQuote { .. } => {
-                self.input.quoted_reply = None;
-                self.recompute_layout_and_repaint(false);
             }
         }
     }

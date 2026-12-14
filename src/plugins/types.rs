@@ -27,7 +27,6 @@ pub enum ResultKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IconHint {
     Generic(&'static str),
-    Brand(&'static str),
     Extension(String),
     App {
         id: String,
@@ -146,10 +145,6 @@ pub enum ResultAction {
     OpenAiChat {
         session_id: Option<String>,
     },
-    ActivateChip {
-        trigger: String,
-        prefill: String,
-    },
 }
 
 /// Single scored candidate emitted by a plugin for root or chip search.
@@ -198,7 +193,6 @@ impl SearchResult {
 pub enum ExecOutcome {
     HideAndReset,
     HideKeepState,
-    KeepOpenStatus(String),
     SwitchToAskAndSend(String),
     OpenSettings,
     ReloadConfig,
@@ -209,22 +203,13 @@ pub enum ExecOutcome {
 /// Read-only query and execution context passed into plugins.
 pub struct AppContext<'a> {
     pub config: &'a AppConfig,
-    pub host_hwnd: HWND,
-    pub palette_hwnd: HWND,
     pub prev_fg_hwnd: Option<HWND>,
-    pub raw_query: &'a str,
     pub trimmed_query: &'a str,
     pub has_editable_caret: bool,
 }
 
 /// Contract implemented by every single-owner search/action plugin.
 pub trait Plugin: Send + Sync {
-    fn id(&self) -> &'static str;
-
-    fn handled_triggers(&self) -> &'static [&'static str] {
-        &[]
-    }
-
     fn query_root(&self, ctx: &AppContext<'_>) -> Vec<SearchResult>;
 
     fn query_chip(&self, _trigger: &str, _ctx: &AppContext<'_>) -> Vec<SearchResult> {

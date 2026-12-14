@@ -94,35 +94,7 @@ pub enum SobelPreset {
     Generic,
 }
 
-impl SobelPreset {
-    pub const ALL: [Self; 5] = [
-        Self::CrispOutline,
-        Self::BoldContour,
-        Self::FineDetail,
-        Self::MonochromeSilhouette,
-        Self::Generic,
-    ];
 
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::CrispOutline => "Crisp Outline",
-            Self::BoldContour => "Bold Contour",
-            Self::FineDetail => "Fine Detail",
-            Self::MonochromeSilhouette => "Monochrome Silhouette",
-            Self::Generic => "Generic",
-        }
-    }
-
-    pub fn cache_tag(self) -> &'static str {
-        match self {
-            Self::CrispOutline => "crisp",
-            Self::BoldContour => "bold",
-            Self::FineDetail => "fine",
-            Self::MonochromeSilhouette => "silh",
-            Self::Generic => "gen",
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -251,16 +223,6 @@ pub struct DockItem {
 impl DockItem {
     pub fn new(label: impl Into<String>, action: impl Into<String>) -> Self {
         Self { label: label.into(), action: action.into() }
-    }
-
-    pub fn parse_pipe_line(line: &str) -> Option<Self> {
-        let (label, action) = line.trim().split_once('|')?;
-        let (label, action) = (label.trim(), action.trim());
-        (!label.is_empty() && !action.is_empty()).then(|| Self::new(label, action))
-    }
-
-    pub fn to_pipe_line(&self) -> String {
-        format!("{}|{}", self.label, self.action)
     }
 }
 

@@ -43,8 +43,6 @@ pub mod wm {
     pub const OPEN_SETTINGS: u32 = WM_APP + 23;
     /// Request clean application shutdown on the UI thread.
     pub const REQUEST_EXIT: u32 = WM_APP + 24;
-    /// Clipboard listener captured a new item (host -> palette live refresh if `cb` is open).
-    pub const CLIPBOARD_UPDATED: u32 = WM_APP + 25;
 }
 
 /// Modifier bitmask packed into `LPARAM` for `wm::NOFOCUS_KEY`.
@@ -82,10 +80,6 @@ impl HookManager {
         NO_FOCUS_CB_ACTIVE.store(false, Ordering::Release);
         reset_key_state();
         Self::sync_keyboard_hook();
-    }
-
-    pub fn set_palette_hwnd(palette_hwnd: HWND) {
-        PALETTE_HWND.store(palette_hwnd.0 as isize, Ordering::Release);
     }
 
     pub fn set_open_with_win_key(enabled: bool) {

@@ -1,11 +1,7 @@
 pub mod clipboard_io;
 pub mod shell_ops;
 
-use std::ffi::OsStr;
-use std::fs;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::{
     ERROR_FILE_NOT_FOUND, HWND, MAX_PATH, POINT, RECT, RPC_E_CHANGED_MODE, S_FALSE, S_OK,
@@ -15,21 +11,18 @@ use windows::Win32::Graphics::Gdi::{
     MonitorFromWindow,
 };
 use windows::Win32::System::Com::{
-    COINIT, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+    COINIT, COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::LibraryLoader::GetModuleFileNameW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW,
-    RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
+    HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    RegSetValueExW,
 };
 use windows::Win32::System::Threading::{AttachThreadInput, GetCurrentThreadId};
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
-use windows::Win32::UI::Shell::{
-    FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SEE_MASK_INVOKEIDLIST,
-    SHELLEXECUTEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, ShellExecuteExW, ShellExecuteW,
-};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
     SW_SHOWNORMAL, SetForegroundWindow,
@@ -42,11 +35,6 @@ const RUN_VALUE_NAME: PCWSTR = w!("QuickPalette");
 /// Encodes a Rust `&str` as a NUL-terminated UTF-16 buffer for Win32 `W` APIs.
 pub fn to_wide_null(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-/// Encodes an `&OsStr` as a NUL-terminated UTF-16 buffer for Win32 `W` APIs.
-pub fn os_to_wide_null(s: &OsStr) -> Vec<u16> {
-    s.encode_wide().chain(std::iter::once(0)).collect()
 }
 
 /// Converts a NUL-terminated UTF-16 slice into a Rust `String`.
@@ -123,18 +111,10 @@ impl Drop for OleGuard {
 pub struct MonitorWorkArea {
     pub left: i32,
     pub top: i32,
-    pub right: i32,
     pub bottom: i32,
     pub width: i32,
     pub height: i32,
-    pub dpi: u32,
     pub scale: f32,
-}
-
-impl MonitorWorkArea {
-    pub fn dip_to_px(&self, dip: f32) -> i32 {
-        (dip * self.scale).round() as i32
-    }
 }
 
 /// Resolves the monitor work area for `hwnd` (or the cursor's monitor if `hwnd` is `None`/invalid).
@@ -173,11 +153,9 @@ pub fn work_area_for_window(hwnd: Option<HWND>) -> MonitorWorkArea {
     MonitorWorkArea {
         left: rc.left,
         top: rc.top,
-        right: rc.right,
         bottom: rc.bottom,
         width,
         height,
-        dpi: dpi_x,
         scale: (dpi_x as f32) / 96.0,
     }
 }
@@ -282,94 +260,6 @@ pub fn shell_open(
     }
 }
 
-/// Opens the native Windows "Open With…" dialog for `path`.
-pub fn shell_open_with(path: &Path) -> Result<(), String> {
-    let arg = format!("shell32.dll,OpenAs_RunDLL {}", path.display());
-    shell_open("rundll32.exe", Some(&arg), None, false)
-}
-
-/// Opens File Explorer with `path` selected.
-pub fn shell_reveal_in_explorer(path: &Path) -> Result<(), String> {
-    let arg = format!("/select,\"{}\"", path.display());
-    shell_open("explorer.exe", Some(&arg), None, false)
-}
-
-/// Opens the native Windows Properties sheet for `path`.
-pub fn shell_show_properties(hwnd: Option<HWND>, path: &Path) -> Result<(), String> {
-    let verb_w = to_wide_null("properties");
-    let file_w = os_to_wide_null(path.as_os_str());
-    let mut info = SHELLEXECUTEINFOW {
-        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_INVOKEIDLIST,
-        hwnd: hwnd.unwrap_or_default(),
-        lpVerb: PCWSTR(verb_w.as_ptr()),
-        lpFile: PCWSTR(file_w.as_ptr()),
-        nShow: SW_SHOWNORMAL.0,
-        ..Default::default()
-    };
-    unsafe { ShellExecuteExW(&mut info) }
-        .map_err(|e| format!("failed to open properties for {}: {e}", path.display()))
-}
-
-/// Sends a file or directory to the Windows Recycle Bin using `SHFileOperationW`.
-pub fn shell_recycle_path(hwnd: Option<HWND>, path: &Path) -> Result<(), String> {
-    let mut from_w: Vec<u16> = path.as_os_str().encode_wide().collect();
-    from_w.push(0);
-    from_w.push(0); // SHFileOperationW requires double-NUL terminated list.
-
-    let mut op = SHFILEOPSTRUCTW {
-        hwnd: hwnd.unwrap_or_default(),
-        wFunc: FO_DELETE,
-        pFrom: PCWSTR(from_w.as_ptr()),
-        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI).0 as u16,
-        ..Default::default()
-    };
-    let code = unsafe { SHFileOperationW(&mut op) };
-    if code == 0 && !op.fAnyOperationsAborted.as_bool() {
-        Ok(())
-    } else {
-        Err(format!("Recycle Bin delete failed (code {code}) for {}", path.display()))
-    }
-}
-
-/// Validates a Windows filename and renames `path` in-place within its parent directory.
-pub fn rename_file_safely(path: &Path, new_name: &str) -> Result<PathBuf, String> {
-    let trimmed = new_name.trim();
-    if trimmed.is_empty() {
-        return Err("Filename cannot be empty.".to_string());
-    }
-    if trimmed.ends_with('.') || trimmed.ends_with(' ') {
-        return Err("Filename cannot end with a dot or space.".to_string());
-    }
-    if trimmed
-        .chars()
-        .any(|c| matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control())
-    {
-        return Err("Filename contains illegal Windows characters.".to_string());
-    }
-
-    let stem = trimmed.split('.').next().unwrap_or(trimmed).to_ascii_uppercase();
-    const RESERVED: &[&str] = &[
-        "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7",
-        "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ];
-    if RESERVED.contains(&stem.as_str()) {
-        return Err(format!("\"{trimmed}\" is a reserved Windows device name."));
-    }
-
-    let parent = path
-        .parent()
-        .ok_or_else(|| "Cannot determine parent folder.".to_string())?;
-    let dest = parent.join(trimmed);
-    if dest == path {
-        return Ok(dest);
-    }
-    if dest.exists() {
-        return Err(format!("An item named \"{trimmed}\" already exists."));
-    }
-    fs::rename(path, &dest).map_err(|e| format!("Rename failed: {e}"))?;
-    Ok(dest)
-}
 
 /// Expands Windows `%ENV%` placeholders (e.g. `%TEMP%`, `%USERPROFILE%`).
 pub fn expand_env_vars(input: &str) -> String {
@@ -427,29 +317,6 @@ pub fn set_run_at_startup(enabled: bool) -> Result<(), String> {
         let _ = RegCloseKey(hkey);
     }
     result
-}
-
-/// Checks whether the `QuickPalette` startup entry currently exists in `HKCU\...\Run`.
-pub fn is_run_at_startup_enabled() -> bool {
-    let mut hkey = HKEY::default();
-    let open = unsafe {
-        RegOpenKeyExW(
-            HKEY_CURRENT_USER,
-            RUN_REG_SUBKEY,
-            Some(0),
-            KEY_QUERY_VALUE,
-            &mut hkey,
-        )
-    };
-    if open.is_err() {
-        return false;
-    }
-    let exists =
-        unsafe { RegQueryValueExW(hkey, RUN_VALUE_NAME, None, None, None, None) }.is_ok();
-    unsafe {
-        let _ = RegCloseKey(hkey);
-    }
-    exists
 }
 
 fn current_exe_path_string() -> Result<String, String> {

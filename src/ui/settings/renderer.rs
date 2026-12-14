@@ -76,7 +76,6 @@ pub enum SettingsHit {
     ToggleStartWithWindows,
     ToggleListMode,
     ToggleAutoFailover,
-    ToggleCmdAdmin,
     CaptureHotkey,
     AdjustMaxResults(i32),
     AdjustBucketCap(SearchBucket, i32),
