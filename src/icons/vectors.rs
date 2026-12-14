@@ -175,14 +175,15 @@ impl<'a> ViewBoxCanvas<'a> {
         Self { rt, factory, brush, ox, oy, scale, stroke }
     }
 
-    #[inline]
-    fn pt(&self, x: f32, y: f32) -> D2D_POINT_2F {
-        D2D_POINT_2F { x: self.ox + x * self.scale, y: self.oy + y * self.scale }
-    }
-
     pub(super) fn line(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        let mut p0 = D2D1_ELLIPSE::default().point;
+        p0.x = self.ox + x0 * self.scale;
+        p0.y = self.oy + y0 * self.scale;
+        let mut p1 = D2D1_ELLIPSE::default().point;
+        p1.x = self.ox + x1 * self.scale;
+        p1.y = self.oy + y1 * self.scale;
         unsafe {
-            self.rt.DrawLine(self.pt(x0, y0), self.pt(x1, y1), self.brush, self.stroke, None);
+            self.rt.DrawLine(p0, p1, self.brush, self.stroke, None);
         }
     }
 
